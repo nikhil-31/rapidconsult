@@ -1,22 +1,33 @@
 import React, {
     createContext,
     ReactNode,
+    useCallback,
     useContext,
     useEffect,
     useMemo,
     useState,
 } from "react";
+import {useNavigate} from "react-router-dom";
 import useWebSocket, {ReadyState} from "react-use-websocket";
 import {AuthContext} from "./AuthContext";
+import {
+    getPushPermission,
+    listenForNotificationClicks,
+    registerPushNotifications,
+} from "../services/pushNotifications";
 
 const DefaultProps = {
     unreadMessageCount: 0,
     connectionStatus: "Uninstantiated",
+    pushPermission: "unsupported" as NotificationPermission | "unsupported",
+    enablePushNotifications: async () => false,
 };
 
 export interface NotificationProps {
     unreadMessageCount: number;
     connectionStatus: string;
+    pushPermission: NotificationPermission | "unsupported";
+    enablePushNotifications: () => Promise<boolean>;
 }
 
 export const NotificationContext =
@@ -26,10 +37,13 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
                                                                                    children,
                                                                                }) => {
     const {user} = useContext(AuthContext);
+    const navigate = useNavigate();
     const [unreadMessageCount, setUnreadMessageCount] = useState(0);
+    const [pushPermission, setPushPermission] = useState<
+        NotificationPermission | "unsupported"
+    >(getPushPermission);
     const wsUrl = process.env.REACT_APP_WS_URL;
 
-    // 🔹 Memoize socket URL so it doesn’t rebuild unnecessarily
     const socketUrl = useMemo(
         () => (user ? `${wsUrl}/notifications/` : null),
         [user, wsUrl]
@@ -73,7 +87,36 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
         },
     });
 
-    // 🔹 Heartbeat every 15 seconds
+    const enablePushNotifications = useCallback(async () => {
+        if (!user) {
+            return false;
+        }
+        try {
+            const token = await registerPushNotifications();
+            setPushPermission(getPushPermission());
+            return Boolean(token);
+        } catch (error) {
+            console.error("Failed to enable push notifications", error);
+            setPushPermission(getPushPermission());
+            return false;
+        }
+    }, [user]);
+
+    useEffect(() => {
+        if (!user) {
+            return;
+        }
+        if (getPushPermission() === "granted") {
+            void enablePushNotifications();
+        }
+    }, [user, enablePushNotifications]);
+
+    useEffect(() => {
+        return listenForNotificationClicks((conversationId) => {
+            navigate(`/?conversation=${conversationId}`);
+        });
+    }, [navigate]);
+
     useEffect(() => {
         if (readyState === ReadyState.OPEN) {
             const interval = setInterval(() => {
@@ -93,7 +136,12 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
 
     return (
         <NotificationContext.Provider
-            value={{unreadMessageCount, connectionStatus}}
+            value={{
+                unreadMessageCount,
+                connectionStatus,
+                pushPermission,
+                enablePushNotifications,
+            }}
         >
             {children}
         </NotificationContext.Provider>

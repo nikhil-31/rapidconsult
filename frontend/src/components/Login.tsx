@@ -3,6 +3,7 @@ import {useFormik} from 'formik';
 import {useContext, useEffect, useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {AuthContext} from '../contexts/AuthContext';
+import {NotificationContext} from '../contexts/NotificationContext';
 
 const {Title} = Typography;
 
@@ -10,6 +11,7 @@ export function Login() {
     const navigate = useNavigate();
     const [error, setError] = useState<string | null>(null);
     const {user, login} = useContext(AuthContext);
+    const {enablePushNotifications} = useContext(NotificationContext);
 
     const formik = useFormik({
         initialValues: {
@@ -26,6 +28,7 @@ export function Login() {
                 if (res?.error || res?.data?.detail) {
                     setError(res.data?.detail || 'Invalid username or password');
                 } else {
+                    void enablePushNotifications();
                     navigate('/');
                 }
             } catch (err) {

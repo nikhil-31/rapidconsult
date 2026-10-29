@@ -2,6 +2,7 @@ import React, {createContext, ReactNode, useState} from "react";
 
 import {UserModel} from "../models/UserModel"
 import AuthService from "../services/AuthService";
+import {unregisterPushNotifications} from "../services/pushNotifications";
 
 const DefaultProps = {
     login: () => null,
@@ -11,7 +12,7 @@ const DefaultProps = {
 
 export interface AuthProps {
     login: (username: string, password: string) => any;
-    logout: () => void;
+    logout: () => void | Promise<void>;
     user: UserModel | null;
 }
 
@@ -26,7 +27,12 @@ export const AuthContextProvider: React.FC<{ children: ReactNode }> = ({children
         return data;
     }
 
-    function logout() {
+    async function logout() {
+        try {
+            await unregisterPushNotifications();
+        } catch (error) {
+            console.error("Failed to unregister push notifications", error);
+        }
         AuthService.logout();
         setUser(null);
         window.location.replace("/login");

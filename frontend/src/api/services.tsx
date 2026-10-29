@@ -631,3 +631,17 @@ export const updateConsultation = async (
     return res.data;
 };
 
+export const registerDevice = async (payload: {
+    registration_id: string;
+    type: "fcm" | "apns" | "web";
+    device_type?: string;
+}): Promise<void> => {
+    await api.post(endpoints.devices, payload);
+};
+
+export const unregisterDevice = async (registrationId: string): Promise<void> => {
+    await api.post(endpoints.devicesUnregister, {
+        registration_id: registrationId,
+    });
+};
+

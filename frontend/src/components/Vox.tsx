@@ -27,7 +27,7 @@ const Vox: React.FC = () => {
     const [hasMore, setHasMore] = useState<boolean>(true);
     const [searchTerm, setSearchTerm] = useState<string>("");
     const [modalOpen, setModalOpen] = useState(false);
-    const hasFetchedDetailRef = useRef(false);
+    const lastOpenedConversationRef = useRef<string | null>(null);
 
     const listRef = useRef<HTMLDivElement | null>(null);
     const debounceTimeout = useRef<NodeJS.Timeout | null>(null);
@@ -59,52 +59,42 @@ const Vox: React.FC = () => {
                     ? [...conversations, ...data.results].length < data.count
                     : data.results.length < data.count)
             );
-
-            // handle ?conversation= param only on first load
-            if (pageNum === 1 && !hasFetchedDetailRef.current) {
-                const params = new URLSearchParams(routerLocation.search);
-                const conversationId = params.get("conversation");
-
-                if (conversationId) {
-                    const found = data.results.find(
-                        (c) => c.conversationId.toString() === conversationId
-                    );
-
-                    if (found) {
-                        setActiveConversation(found);
-                    } else {
-                        // 🔍 fetch directly from conversation detail endpoint
-                        try {
-                            const detailRes: Conversation = await getActiveConversationDetail(
-                                user.id,
-                                conversationId,
-                                selectedLocation.location.id,
-                                selectedLocation.organization.id
-                            );
-                            if (detailRes) {
-                                setActiveConversation(detailRes);
-                                // Optionally add to top of list
-                                setConversations((prev) => {
-                                    // Remove if it already exists
-                                    const filtered = prev.filter(
-                                        (c) => c.conversationId !== detailRes.conversationId
-                                    );
-                                    // Insert at top
-                                    return [detailRes, ...filtered];
-                                });
-                            }
-                        } catch (error) {
-                            console.error("Error fetching conversation detail:", error);
-                        }
-                    }
-                }
-                hasFetchedDetailRef.current = true;
-            }
-
         } catch (err) {
             console.error("Error fetching conversations:", err);
         } finally {
             setLoading(false);
+        }
+    };
+
+    const openConversationFromQuery = async (conversationId: string) => {
+        if (!user || !selectedLocation) return;
+
+        const found = conversations.find(
+            (c) => c.conversationId.toString() === conversationId
+        );
+        if (found) {
+            setActiveConversation(found);
+            return;
+        }
+
+        try {
+            const detailRes: Conversation = await getActiveConversationDetail(
+                user.id,
+                conversationId,
+                selectedLocation.location.id,
+                selectedLocation.organization.id
+            );
+            if (detailRes) {
+                setActiveConversation(detailRes);
+                setConversations((prev) => {
+                    const filtered = prev.filter(
+                        (c) => c.conversationId !== detailRes.conversationId
+                    );
+                    return [detailRes, ...filtered];
+                });
+            }
+        } catch (error) {
+            console.error("Error fetching conversation detail:", error);
         }
     };
 
@@ -113,6 +103,18 @@ const Vox: React.FC = () => {
         setPage(1);
         fetchConversations(1, false);
     }, [user, selectedLocation]);
+
+    useEffect(() => {
+        const conversationId = new URLSearchParams(routerLocation.search).get("conversation");
+        if (!conversationId || !user || !selectedLocation) {
+            return;
+        }
+        if (lastOpenedConversationRef.current === conversationId) {
+            return;
+        }
+        lastOpenedConversationRef.current = conversationId;
+        void openConversationFromQuery(conversationId);
+    }, [routerLocation.search, user, selectedLocation, conversations]);
 
     // 🔎 Debounced search effect
     useEffect(() => {

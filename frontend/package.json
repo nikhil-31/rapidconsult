@@ -16,6 +16,7 @@
     "date-fns": "^4.1.0",
     "dayjs": "^1.11.13",
     "emoji-picker-react": "^4.13.2",
+    "firebase": "^10.14.1",
     "formik": "^2.4.6",
     "lucide-react": "^0.525.0",
     "react": "^19.1.0",
@@ -30,6 +31,8 @@
     "web-vitals": "^2.1.4"
   },
   "scripts": {
+    "prestart": "node scripts/write-firebase-config.js",
+    "prebuild": "node scripts/write-firebase-config.js",
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",

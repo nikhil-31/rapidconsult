@@ -5,7 +5,7 @@ import {NotificationContext} from "../contexts/NotificationContext";
 import {useOrgLocation} from "../contexts/LocationContext";
 import {OrgLocation} from "../models/OrgLocation";
 import {Layout, Menu, Select, Dropdown, Avatar, Badge, Typography, Space, ConfigProvider} from "antd";
-import {UserOutlined, LogoutOutlined, ProfileOutlined, SettingOutlined} from "@ant-design/icons";
+import {UserOutlined, LogoutOutlined, ProfileOutlined, SettingOutlined, BellOutlined} from "@ant-design/icons";
 import type {MenuProps} from "antd";
 
 const {Header, Content} = Layout;
@@ -13,7 +13,7 @@ const {Option} = Select;
 
 export function Navbar() {
     const {user, logout} = useContext(AuthContext);
-    const {unreadMessageCount} = useContext(NotificationContext);
+    const {unreadMessageCount, pushPermission, enablePushNotifications} = useContext(NotificationContext);
     const {selectedLocation, setSelectedLocation} = useOrgLocation();
     const location = useLocation();
 
@@ -54,6 +54,23 @@ export function Navbar() {
             icon: <SettingOutlined/>,
             label: <Link to="/admin">Admin</Link>,
         },
+        ...(pushPermission === "default"
+            ? [
+                {
+                    key: "enable-push",
+                    icon: <BellOutlined/>,
+                    label: (
+                        <span
+                            onClick={() => {
+                                void enablePushNotifications();
+                            }}
+                        >
+                            Enable notifications
+                        </span>
+                    ),
+                },
+            ]
+            : []),
         {type: "divider"},
         {
             key: "logout",

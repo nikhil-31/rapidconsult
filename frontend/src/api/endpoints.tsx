@@ -20,6 +20,8 @@ const endpoints = {
     roles: "roles/",
     userRegister: "users/register/",
     allowedLocations: "allowed-location/",
+    devices: "devices/",
+    devicesUnregister: "devices/unregister/",
 };
 
 export default endpoints;
