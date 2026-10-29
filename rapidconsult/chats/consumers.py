@@ -382,6 +382,11 @@ class VoxChatConsumer(JsonWebsocketConsumer):
         # Send push notification
         from rapidconsult.notifications.services import send_notification
         participants = self.conversation.participants
+        # Receivers of a direct message see the sender's name; group members see the group name
+        if self.conversation.type == "group":
+            conversation_name = self.conversation.name or "Group chat"
+        else:
+            conversation_name = self.user.name
         for participant in participants:
             if str(participant.userId) != str(self.user.id):
                 try:
@@ -390,7 +395,7 @@ class VoxChatConsumer(JsonWebsocketConsumer):
                         user=receiver,
                         title=f"New message from {self.user.name}",
                         body=msg.content[:100] if msg.content else "Sent a file",
-                        data={"conversation_id": self.conversation_id}
+                        data={"conversation_id": self.conversation_id, "conversation_name": conversation_name}
                     )
                 except User.DoesNotExist:
                     pass

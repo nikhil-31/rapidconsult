@@ -11,7 +11,7 @@ class UserDevice(models.Model):
     )
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='devices', blank=True, null=True)
-    registration_id = models.CharField(_("Registration ID"), max_length=255, unique=True, blank=True, null=True)
+    registration_id = models.CharField(_("Registration ID"), max_length=512, unique=True, blank=True, null=True)
     type = models.CharField(_("Type"), max_length=10, choices=DEVICE_TYPE_CHOICES, default='fcm', blank=True, null=True)
     active = models.BooleanField(_("Active"), default=True, blank=True, null=True)
     device_type = models.CharField(_("Device Type"), max_length=20, default=None, blank=True, null=True)
@@ -23,4 +23,5 @@ class UserDevice(models.Model):
         verbose_name_plural = _("User Devices")
 
     def __str__(self):
-        return f"{self.user} - {self.type} - {self.registration_id[:10]}..."
+        token = self.registration_id or ""
+        return f"{self.user} - {self.type} - {token[:10]}..."

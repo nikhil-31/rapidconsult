@@ -3,6 +3,7 @@
 USE_DOCKER=yes
 IPYTHONDIR=/app/.ipython
 DJANGO_DEBUG=True
+FRONTEND_URL=http://localhost:3000
 # Redis
 # ------------------------------------------------------------------------------
 REDIS_URL=redis://redis:6379/0

@@ -44,10 +44,10 @@ def send_notification(user, title, body, data=None):
         )
         return
 
-    # Get FCM tokens
-    fcm_tokens = _clean_tokens(devices.filter(type="fcm"))
+    # Web tokens are also delivered through FCM
+    fcm_tokens = _clean_tokens(devices.filter(type__in=("fcm", "web")))
     logger.info(
-        "Retrieved %s valid FCM token(s) for user %s",
+        "Retrieved %s valid FCM/web token(s) for user %s",
         len(fcm_tokens),
         user.id,
     )

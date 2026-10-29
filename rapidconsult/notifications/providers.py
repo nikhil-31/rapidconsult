@@ -1,11 +1,37 @@
 import logging
 from abc import ABC, abstractmethod
 
-from django.conf import settings
 import firebase_admin
+from django.conf import settings
 from firebase_admin import credentials, messaging
 
 logger = logging.getLogger(__name__)
+
+
+def _stringify_data(data):
+    """FCM data payloads must be a dict of string keys and string values."""
+    if not data:
+        return {}
+    return {
+        str(key): "" if value is None else str(value)
+        for key, value in data.items()
+    }
+
+
+def _build_webpush_config(data):
+    """Open the matching conversation when a web notification is clicked."""
+    frontend_url = getattr(settings, "FRONTEND_URL", "") or ""
+    if not frontend_url:
+        return None
+
+    link = frontend_url.rstrip("/") + "/"
+    conversation_id = (data or {}).get("conversation_id")
+    if conversation_id:
+        link = f"{link}?conversation={conversation_id}"
+
+    return messaging.WebpushConfig(
+        fcm_options=messaging.WebpushFCMOptions(link=link),
+    )
 
 
 class BaseNotificationProvider(ABC):
@@ -93,8 +119,9 @@ class FCMNotificationProvider(BaseNotificationProvider):
                 title=title,
                 body=body,
             ),
-            data=data or {},
+            data=_stringify_data(data),
             tokens=tokens,
+            webpush=_build_webpush_config(data),
         )
 
         failed_tokens: list[str] = []

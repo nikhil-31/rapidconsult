@@ -6,6 +6,9 @@ class UserDeviceSerializer(serializers.ModelSerializer):
         model = UserDevice
         fields = ['id', 'registration_id', 'type', 'active', 'date_created', 'device_type']
         read_only_fields = ['id', 'date_created']
+        # Re-registering a known token must reach create()'s update_or_create
+        # (which reactivates it) instead of failing the unique check with a 400.
+        extra_kwargs = {'registration_id': {'validators': []}}
 
     def create(self, validated_data):
         user = self.context['request'].user

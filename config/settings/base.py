@@ -403,6 +403,7 @@ CHANNEL_LAYERS = {
 # CORS_ALLOWED_ORIGINS = env.list("DJANGO_CORS_ALLOWED_ORIGINS", default=["*"])
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:3000",
+    "http://localhost:3001",
     "https://rapidconsult.netlify.app",
 ]
 # Mongo Settings
@@ -418,6 +419,7 @@ connect(
 
 # FCM configuration
 FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / "config/creds/service_account.json"
+FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:3000")
 
 # APNS (iOS) configuration
 # These are optional; if not provided APNS will be disabled gracefully.
