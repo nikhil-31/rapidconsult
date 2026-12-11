@@ -1,144 +1,271 @@
-import React, {useContext, useEffect, useRef, useState, UIEvent} from "react";
+import React, {useCallback, useContext, useEffect, useRef, useState, UIEvent} from "react";
 import {AuthContext} from "../contexts/AuthContext";
+import {NotificationContext} from "../contexts/NotificationContext";
 import {Layout, Typography, List, Skeleton, Input, Button} from "antd";
 import {useOrgLocation} from "../contexts/LocationContext";
-import {useLocation} from "react-router-dom";
+import {useLocation, useNavigate} from "react-router-dom";
 import {getActiveConversationDetail, getActiveConversations, startDirectConversation} from "../api/services";
 import {SearchOutlined, MessageOutlined} from "@ant-design/icons";
 import {Conversation} from "../models/ActiveConversation";
+import {Message} from "../models/Message";
 import ConversationListItem from "./ConversationListItem";
 import ChatView from "./ChatView";
 import {UserModel} from "../models/UserModel";
 import StartConversationModal from "./StartConversationModal";
+import {
+    applyIncomingMessage,
+    dedupeConversations,
+    findConversation,
+    markConversationRead,
+    MessageNotification,
+    prependConversation,
+} from "../chat/chatLogic";
 
 const {Sider, Content} = Layout;
 const {Title, Text} = Typography;
 
+const SEARCH_DEBOUNCE_MS = 500;
+
 const Vox: React.FC = () => {
     const {user} = useContext(AuthContext);
+    const {subscribeToMessageNotifications} = useContext(NotificationContext);
     const routerLocation = useLocation();
+    const navigate = useNavigate();
     const {selectedLocation} = useOrgLocation();
 
+    // conversationsRef is the source of truth so that socket events and fetch
+    // results handled before the next render build on each other.
     const [conversations, setConversations] = useState<Conversation[]>([]);
+    const conversationsRef = useRef<Conversation[]>([]);
+    const updateConversations = useCallback(
+        (update: (prev: Conversation[]) => Conversation[]) => {
+            const next = update(conversationsRef.current);
+            if (next !== conversationsRef.current) {
+                conversationsRef.current = next;
+                setConversations(next);
+            }
+        },
+        []
+    );
+
     const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
+    const activeConversationIdRef = useRef<string | null>(null);
+    activeConversationIdRef.current = activeConversation
+        ? String(activeConversation.conversationId)
+        : null;
+
     const [totalConversations, setTotalConversations] = useState<number>(0);
     const [loading, setLoading] = useState<boolean>(false);
     const [page, setPage] = useState<number>(1);
     const [hasMore, setHasMore] = useState<boolean>(true);
     const [searchTerm, setSearchTerm] = useState<string>("");
+    // The term the list is currently filtered by (searchTerm, debounced).
+    const [appliedSearch, setAppliedSearch] = useState<string>("");
+    const appliedSearchRef = useRef("");
+    appliedSearchRef.current = appliedSearch;
     const [modalOpen, setModalOpen] = useState(false);
-    const lastOpenedConversationRef = useRef<string | null>(null);
 
     const listRef = useRef<HTMLDivElement | null>(null);
-    const debounceTimeout = useRef<NodeJS.Timeout | null>(null);
+    // Each list request gets a number; only the latest one may touch state.
+    const requestSeqRef = useRef(0);
+    // Conversations being fetched because a notification named one not in the list.
+    const fetchingMissingRef = useRef(new Set<string>());
 
-    const fetchConversations = async (pageNum: number, append = false) => {
-        if (!user || !selectedLocation || loading) return;
-        try {
+    const userId = user?.id;
+
+    const fetchConversations = useCallback(
+        async (pageNum: number, append: boolean, search: string) => {
+            if (!userId || !selectedLocation) return;
+
+            // A newer request always supersedes an older one, so a search typed
+            // while the list is loading is never dropped.
+            const seq = ++requestSeqRef.current;
             setLoading(true);
-            const data = await getActiveConversations(
-                user.id,
-                selectedLocation.organization.id,
-                selectedLocation.location.id,
-                pageNum,
-                searchTerm
-            );
-
-            setTotalConversations(data.count);
-            setConversations((prev) => {
-                const merged = append ? [...prev, ...data.results] : data.results;
-                const unique = merged.filter(
-                    (c, index, self) =>
-                        index === self.findIndex((x) => x.conversationId === c.conversationId)
+            try {
+                const data = await getActiveConversations(
+                    userId,
+                    selectedLocation.organization.id,
+                    selectedLocation.location.id,
+                    pageNum,
+                    search
                 );
-                return unique;
-            });
-            setHasMore(
-                data.results.length > 0 &&
-                (append
-                    ? [...conversations, ...data.results].length < data.count
-                    : data.results.length < data.count)
-            );
-        } catch (err) {
-            console.error("Error fetching conversations:", err);
-        } finally {
-            setLoading(false);
-        }
-    };
+                if (seq !== requestSeqRef.current) return;
 
-    const openConversationFromQuery = async (conversationId: string) => {
-        if (!user || !selectedLocation) return;
+                const merged = dedupeConversations(
+                    append ? [...conversationsRef.current, ...data.results] : data.results
+                );
+                updateConversations(() => merged);
+                setTotalConversations(data.count);
+                setPage(pageNum);
+                // Decided from this response, not from a stale copy of the list.
+                setHasMore(
+                    data.results.length > 0 &&
+                    (data.next !== undefined ? !!data.next : merged.length < data.count)
+                );
+            } catch (err) {
+                if (seq !== requestSeqRef.current) return;
+                console.error("Error fetching conversations:", err);
+                if (!append) {
+                    // e.g. the API answers 400 for a user with no conversations
+                    updateConversations(() => []);
+                    setTotalConversations(0);
+                }
+                setHasMore(false);
+            } finally {
+                if (seq === requestSeqRef.current) {
+                    setLoading(false);
+                }
+            }
+        },
+        [userId, selectedLocation, updateConversations]
+    );
 
-        const found = conversations.find(
-            (c) => c.conversationId.toString() === conversationId
-        );
-        if (found) {
-            setActiveConversation(found);
+    // Debounce the search box. Clearing it applies at once, which reloads the
+    // unfiltered list.
+    useEffect(() => {
+        const term = searchTerm.trim();
+        if (!term) {
+            setAppliedSearch("");
             return;
         }
+        const timer = setTimeout(() => setAppliedSearch(term), SEARCH_DEBOUNCE_MS);
+        return () => clearTimeout(timer);
+    }, [searchTerm]);
 
-        try {
-            const detailRes: Conversation = await getActiveConversationDetail(
-                user.id,
+    // Initial load, and reload when the user, org/location or search changes
+    useEffect(() => {
+        void fetchConversations(1, false, appliedSearch);
+    }, [fetchConversations, appliedSearch]);
+
+    const openConversation = useCallback(
+        (conversation: Conversation) => {
+            setActiveConversation(conversation);
+            // Opening it is reading it; the server confirms via the chat socket.
+            updateConversations((prev) =>
+                markConversationRead(prev, String(conversation.conversationId))
+            );
+        },
+        [updateConversations]
+    );
+
+    const fetchConversationDetail = useCallback(
+        async (conversationId: string): Promise<Conversation | null> => {
+            if (!userId || !selectedLocation) return null;
+            const detail = await getActiveConversationDetail(
+                userId,
                 conversationId,
                 selectedLocation.location.id,
                 selectedLocation.organization.id
             );
-            if (detailRes) {
-                setActiveConversation(detailRes);
-                setConversations((prev) => {
-                    const filtered = prev.filter(
-                        (c) => c.conversationId !== detailRes.conversationId
-                    );
-                    return [detailRes, ...filtered];
-                });
+            return detail || null;
+        },
+        [userId, selectedLocation]
+    );
+
+    const openConversationById = useCallback(
+        async (conversationId: string) => {
+            const found = findConversation(conversationsRef.current, conversationId);
+            if (found) {
+                openConversation(found);
+                return;
             }
-        } catch (error) {
-            console.error("Error fetching conversation detail:", error);
-        }
-    };
+            try {
+                const detail = await fetchConversationDetail(conversationId);
+                if (detail) {
+                    updateConversations((prev) => prependConversation(prev, detail));
+                    openConversation(detail);
+                }
+            } catch (error) {
+                console.error("Error fetching conversation detail:", error);
+            }
+        },
+        [fetchConversationDetail, openConversation, updateConversations]
+    );
 
-    // initial load or when org/location changes
+    // Open the conversation named by ?conversation= (push notification click),
+    // then drop the parameter so a later click on the same notification
+    // changes the URL again and re-opens it.
     useEffect(() => {
-        setPage(1);
-        fetchConversations(1, false);
-    }, [user, selectedLocation]);
-
-    useEffect(() => {
-        const conversationId = new URLSearchParams(routerLocation.search).get("conversation");
-        if (!conversationId || !user || !selectedLocation) {
+        const params = new URLSearchParams(routerLocation.search);
+        const conversationId = params.get("conversation");
+        if (!conversationId || !userId || !selectedLocation) {
             return;
         }
-        if (lastOpenedConversationRef.current === conversationId) {
-            return;
-        }
-        lastOpenedConversationRef.current = conversationId;
-        void openConversationFromQuery(conversationId);
-    }, [routerLocation.search, user, selectedLocation, conversations]);
+        params.delete("conversation");
+        const rest = params.toString();
+        navigate(
+            {pathname: routerLocation.pathname, search: rest ? `?${rest}` : ""},
+            {replace: true}
+        );
+        void openConversationById(conversationId);
+    }, [routerLocation.search, routerLocation.pathname, userId, selectedLocation, navigate, openConversationById]);
 
-    // 🔎 Debounced search effect
+    // A message was added to a conversation: refresh its preview and move it up.
+    const handleIncomingMessage = useCallback(
+        (conversationId: string, message: Message, incrementUnread: boolean) => {
+            updateConversations((prev) =>
+                applyIncomingMessage(prev, conversationId, message, {incrementUnread})
+            );
+        },
+        [updateConversations]
+    );
+
+    // Messages from other people in any conversation, open or not.
     useEffect(() => {
-        if (!searchTerm || searchTerm.trim() === "") return;
-        if (debounceTimeout.current) {
-            clearTimeout(debounceTimeout.current);
-        }
-        debounceTimeout.current = setTimeout(() => {
-            setPage(1);
-            console.log("Search conversations triggered")
-            fetchConversations(1, false);
-        }, 500);
-        return () => {
-            if (debounceTimeout.current) clearTimeout(debounceTimeout.current);
+        const onNotification = ({conversationId, message}: MessageNotification) => {
+            const isOpen = activeConversationIdRef.current === conversationId;
+
+            if (findConversation(conversationsRef.current, conversationId)) {
+                handleIncomingMessage(conversationId, message, !isOpen);
+                return;
+            }
+
+            // Not in the list: brand new, or on a page not loaded yet. Ask
+            // the server for the top of the list as currently filtered (org,
+            // location, search) and take the conversation from there, so one
+            // that does not belong in this view is never added.
+            if (!userId || !selectedLocation || fetchingMissingRef.current.has(conversationId)) {
+                return;
+            }
+            fetchingMissingRef.current.add(conversationId);
+            const seq = requestSeqRef.current;
+            getActiveConversations(
+                userId,
+                selectedLocation.organization.id,
+                selectedLocation.location.id,
+                1,
+                appliedSearchRef.current
+            )
+                .then((data) => {
+                    // Skip if the list was reloaded meanwhile: that reload
+                    // already reflects the message.
+                    if (seq !== requestSeqRef.current) return;
+                    const fresh = findConversation(data.results ?? [], conversationId);
+                    if (!fresh || findConversation(conversationsRef.current, conversationId)) {
+                        return;
+                    }
+                    // The server copy already has this message as lastMessage
+                    // and counts it as unread.
+                    updateConversations((prev) => prependConversation(prev, fresh));
+                    if (typeof data.count === "number") {
+                        setTotalConversations(data.count);
+                    }
+                })
+                .catch((error) => {
+                    console.error("Error fetching conversation for notification:", error);
+                })
+                .finally(() => {
+                    fetchingMissingRef.current.delete(conversationId);
+                });
         };
-    }, [searchTerm]); // trigger search on input change
+        return subscribeToMessageNotifications(onNotification);
+    }, [subscribeToMessageNotifications, handleIncomingMessage, updateConversations, userId, selectedLocation]);
 
     // load more when scrolling
     const handleScroll = (e: UIEvent<HTMLDivElement>) => {
         const {scrollTop, clientHeight, scrollHeight} = e.currentTarget;
         if (scrollHeight - scrollTop <= clientHeight + 50 && hasMore && !loading) {
-            const nextPage = page + 1;
-            setPage(nextPage);
-            fetchConversations(nextPage, true);
+            void fetchConversations(page + 1, true, appliedSearch);
         }
     };
 
@@ -146,54 +273,35 @@ const Vox: React.FC = () => {
         try {
             if (!user || !selectedLocation) return;
 
-            // 🧠 Step 1: Check if a direct conversation already exists with this user
-            const existing = conversations.find(
+            // Step 1: Check if a direct conversation already exists with this user
+            const existing = conversationsRef.current.find(
                 (c) =>
                     c.conversationType === "direct" &&
                     c.directMessage?.otherParticipantId === selectedUser.id.toString()
             );
 
             if (existing) {
-                setActiveConversation(existing);
+                openConversation(existing);
                 return;
             }
 
-            // Step 2: Create a new DM
+            // Step 2: Create a new DM (the API returns the existing one if there is one)
             const response = await startDirectConversation(
-                user?.id,
-                selectedUser.id,
-                selectedLocation?.organization.id.toString(),
-                selectedLocation?.location.id.toString()
-            );
-
-            const conversationId = response.conversation_id;
-
-            // Step 3: Otherwise, fetch or create a new direct conversation
-            const newConv = await getActiveConversationDetail(
                 user.id,
-                conversationId,
-                selectedLocation.location.id,
-                selectedLocation.organization.id
+                selectedUser.id,
+                selectedLocation.organization.id.toString(),
+                selectedLocation.location.id.toString()
             );
 
-            if (newConv) {
-                setActiveConversation(newConv);
-
-                // ✅ Add to top of list without duplicates
-                setConversations((prev) => {
-                    const filtered = prev.filter(
-                        (c) => c.conversationId !== newConv.conversationId
-                    );
-                    return [newConv, ...filtered];
-                });
-            }
+            // Step 3: Load it, put it at the top of the list and open it
+            await openConversationById(String(response.conversation_id));
         } catch (error) {
             console.error("Error selecting user:", error);
         }
     };
 
     const handleOnCreateGroup = () => {
-        fetchConversations(1, false);
+        void fetchConversations(1, false, appliedSearch);
     };
 
     return (
@@ -259,7 +367,7 @@ const Vox: React.FC = () => {
                                     conv={conv}
                                     userId={user?.id}
                                     activeConversation={activeConversation}
-                                    onSelect={setActiveConversation}
+                                    onSelect={openConversation}
                                 />
                             )}
                         />
@@ -279,30 +387,14 @@ const Vox: React.FC = () => {
                         <ChatView
                             key={activeConversation.conversationId}
                             conversation={activeConversation}
-                            onNewMessage={(convId, message) => {
-                                setConversations((prev) => {
-                                    const updated = prev.map((conv) =>
-                                        conv.conversationId === convId
-                                            ? {
-                                                ...conv,
-                                                lastMessage: {
-                                                    messageId: message.id,
-                                                    content: message.content,
-                                                    senderId: message.senderId,
-                                                    senderName: message.senderName,
-                                                    timestamp: message.timestamp,
-                                                    type: message.type,
-                                                },
-                                                updatedAt: message.timestamp,
-                                            }
-                                            : conv
-                                    );
-                                    const movedConv = updated.find((c) => c.conversationId === convId);
-                                    if (!movedConv) return updated;
-                                    const filtered = updated.filter((c) => c.conversationId !== convId);
-                                    return [movedConv, ...filtered];
-                                });
-                            }}
+                            onNewMessage={(convId, message) =>
+                                handleIncomingMessage(convId, message, false)
+                            }
+                            onConversationRead={(convId, lastReadAt) =>
+                                updateConversations((prev) =>
+                                    markConversationRead(prev, convId, lastReadAt)
+                                )
+                            }
                         />
                     ) : (
                         <div style={{padding: 24}}>

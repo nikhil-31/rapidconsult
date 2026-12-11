@@ -2,15 +2,30 @@ import React from "react";
 import {List, Button, Tooltip} from "antd";
 import {RollbackOutlined} from "@ant-design/icons";
 import {Message} from "../models/Message";
+import {getReadState} from "../chat/chatLogic";
 
 interface ChatBubbleProps {
     msg: Message;
     userId: string | undefined;
     setReplyTo: (msg: Message) => void;
+    /** Group chats show "Read by N" instead of a plain read tick. */
+    isGroup?: boolean;
+    /** Participants other than the sender; lets a group show "Read by everyone". */
+    recipientCount?: number;
 }
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({msg, userId, setReplyTo}) => {
-    const mine = Number(msg.senderId) === Number(userId);
+export const ChatBubble: React.FC<ChatBubbleProps> = ({
+                                                          msg,
+                                                          userId,
+                                                          setReplyTo,
+                                                          isGroup = false,
+                                                          recipientCount,
+                                                      }) => {
+    const mine = userId !== undefined && String(msg.senderId) === String(userId);
+    const isConsult = msg.type === "consult";
+    // Read receipts are only shown to the sender, on their own messages.
+    const readState = mine ? getReadState(msg, isGroup, recipientCount) : null;
+    const wasRead = !!readState && readState.status !== "sent";
 
     // Helper to format consult message content
     const renderConsultContent = (content: string) => {
@@ -104,14 +119,6 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({msg, userId, setReplyTo})
                                     {msg.media.filename || "Download file"}
                                 </a>
                             )
-                        ) : msg.fileUrl ? (
-                            <a href={msg.fileUrl} target="_blank" rel="noopener noreferrer">
-                                <img
-                                    src={msg.fileUrl}
-                                    alt="file"
-                                    className="max-w-full mt-2 rounded-lg"
-                                />
-                            </a>
                         ) : null}
 
                         {/* Message content */}
@@ -123,19 +130,41 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({msg, userId, setReplyTo})
                             </div>
                         )}
 
-                        {/* Timestamp */}
-                        {msg.timestamp && (
+                        {/* Timestamp and, on my own messages, read state */}
+                        {(msg.timestamp || readState) && (
                             <div
-                                className={`text-[10px] mt-1 text-right ${
-                                    msg.type === "consult" ? "text-white/70" : "text-gray-400"
+                                className={`text-[10px] mt-1 flex items-center justify-end gap-1 ${
+                                    isConsult ? "text-white/70" : "text-gray-400"
                                 }`}
                             >
-                                {new Date(msg.timestamp).toLocaleString([], {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                })}
+                                {msg.timestamp && (
+                                    <span>
+                                        {new Date(msg.timestamp).toLocaleString([], {
+                                            month: "short",
+                                            day: "numeric",
+                                            hour: "2-digit",
+                                            minute: "2-digit",
+                                        })}
+                                    </span>
+                                )}
+                                {readState && (
+                                    <span
+                                        data-testid="read-state"
+                                        data-read-status={readState.status}
+                                        title={readState.label}
+                                        aria-label={readState.label}
+                                        className={
+                                            wasRead
+                                                ? isConsult
+                                                    ? "text-white font-semibold"
+                                                    : "text-blue-500 font-semibold"
+                                                : undefined
+                                        }
+                                    >
+                                        {wasRead ? "✓✓" : "✓"}
+                                        {isGroup && wasRead ? ` ${readState.label}` : ""}
+                                    </span>
+                                )}
                             </div>
                         )}
                     </div>
