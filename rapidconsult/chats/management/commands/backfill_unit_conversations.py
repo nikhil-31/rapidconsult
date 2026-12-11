@@ -54,9 +54,8 @@ class Command(BaseCommand):
             if not member_ids:
                 continue
 
-            member_names = [f"{m.user.name} - {m.user.id}" or m.user.username for m in
-                            unit.members.select_related("user")]
-            print(f"{unit.name} - Member names: {member_names}")
+            if options.get("verbosity", 1) >= 2:
+                self.stdout.write(f"Unit {unit_id}: {len(member_ids)} member(s)")
 
             try:
                 create_group_chat(

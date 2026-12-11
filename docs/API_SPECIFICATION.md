@@ -614,13 +614,13 @@ Authorization: Token ...
 
 ### 3.15 Active conversations (Mongo) (`/api/active-conversations/`)
 
-**Permission:** **`HasOrgLocationAccess`** — `organization_id` + `location_id` required on **list** (query params).
+**Permission:** `IsAuthenticated` + **`HasOrgLocationAccess`** on **every** action — the caller must have a `UserOrgProfile` in the organization and the location must be one of its `allowed_locations`. The ids are read from the request body or the query string, spelled either `organization_id` / `location_id` or `organizationId` / `locationId`. Missing ids, an organization the caller is not in, or a location the caller may not use → `403`.
 
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/api/active-conversations/?organization_id=&location_id=&search=` | Inbox list (paginated, `UserConversationPagination`) |
 | `POST` | `/api/active-conversations/` | Create DM or group conversation |
-| `GET` | `/api/active-conversations/{conversation_id}/?user_id=` | Single row for user (**requires `user_id` query**) |
+| `GET` | `/api/active-conversations/{conversation_id}/?organization_id=&location_id=` | The **caller's own** row for that conversation |
 
 **`POST` — direct:**
 
@@ -634,6 +634,12 @@ Authorization: Token ...
 }
 ```
 
+Rules:
+
+- The caller must be `user1_id` or `user2_id` → otherwise `403`.
+- Both users must have a profile in `organization_id` → otherwise `403` (also for a user id that does not exist).
+- If a direct conversation between the two already exists it is returned (`201`, same `conversation_id`).
+
 **`POST` — group:**
 
 ```json
@@ -644,26 +650,35 @@ Authorization: Token ...
   "name": "ICU Team",
   "description": "Unit channel",
   "member_ids": ["42", "99", "100"],
-  "unit_id": "12"
+  "unit_id": "0"
 }
 ```
 
-**List errors:**
+Rules:
 
-- `400` if no conversations: `{"error": "No conversations found for user_id '42'"}`  
-- `403` if org/location access fails
+- The caller is always added to the group and becomes its `owner`, whether or not `member_ids` lists them.
+- Every member must have a profile in `organization_id` → otherwise `403`.
+- `unit_id` is `"0"` for an ad-hoc group. A unit's own group chat is created by the server when the unit is created; passing a real `unit_id` here requires an **organization admin** and a unit of that organization → otherwise `403`.
 
-**Retrieve errors:**
+**Response (both):** `201` `{"conversation_id": "65f0..."}`. `400` for an invalid `type` or body.
 
-- `404` if `UserConversation` not found for `conversationId` + `userId`
+**List:**
+
+- `200` with an empty page (`"count": 0, "results": []`) when the user has no conversations in that organization/location.
+- `403` if org/location access fails.
+
+**Retrieve:**
+
+- Always returns the authenticated user's row; a `user_id` query parameter is ignored.
+- `404` `{"error": "Conversation '...' not found or not accessible."}` if the caller has no `UserConversation` for that `conversationId` (i.e. is not a participant).
 
 ---
 
 ### 3.16 Mongo messages (`/api/messages/`)
 
-**ViewSet:** `MongoMessageViewSet` — **`list` only**.
+**ViewSet:** `MongoMessageViewSet` — **`list` only**. Participants of the conversation only.
 
-**Permission:** **`HasOrgLocationAccess`** — pass **`organization_id`** and **`location_id`** as query params.
+**Permission:** `IsAuthenticated` + **`HasOrgLocationAccess`** — pass **`organization_id`** and **`location_id`** (or the camelCase spellings) as query params.
 
 ```http
 GET /api/messages/?conversation_id=65f0...&organization_id=1&location_id=2&page=1
@@ -673,12 +688,14 @@ Authorization: Token ...
 **Errors:**
 
 - `400` without `conversation_id`: `{"error": "conversation_id is required"}`
+- `404` `{"error": "Conversation not found"}` — unknown or malformed `conversation_id`
+- `403` — the caller is not a participant of the conversation, or org/location access fails
 
 ---
 
 ### 3.17 Save Mongo message / file (`/api/save-message/`)
 
-**`POST`** — `ImageMessageViewSet.create`. **Auth:** `IsAuthenticated` + **`HasOrgLocationAccess`**.
+**`POST`** — `ImageMessageViewSet.create`. **Auth:** `IsAuthenticated` + **`HasOrgLocationAccess`**. Participants of the conversation only.
 
 **Content-Type:** `multipart/form-data` or JSON (text-only).
 
@@ -689,13 +706,27 @@ Authorization: Token ...
 | `conversationId` | Yes | Mongo conversation ObjectId string |
 | `content` | If no file | Message text |
 | `file` | Optional | Attachment → uploaded to S3-compatible storage (`upload_to_spaces`) |
-| `replyTo` | Optional | Message id to reply to |
-| `organizationId`, `locationId` | For permission + denormalized fields | Must satisfy `HasOrgLocationAccess` |
+| `replyTo` | Optional | Id of a message **of the same conversation** to reply to |
+| `organizationId` + `locationId` (or `organization_id` + `location_id`) | Yes | Checked by `HasOrgLocationAccess`. Body or query string. |
+
+The saved message's `organizationId` / `locationId` are the **conversation's** own; the request values are only used for the permission check (and as a fallback for old conversations that have none).
+
+**Attachments:**
+
+- Size limit: 25 MB (`settings.CHAT_MAX_UPLOAD_SIZE`, bytes) → `413`.
+- Allowed types (`settings.CHAT_ALLOWED_UPLOAD_TYPES`, checked on the file extension **and** the declared content type): images (`jpg`, `jpeg`, `png`, `gif`, `webp`, `heic`, `heif`), `pdf`, `txt`, `csv`, Office documents (`doc`, `docx`, `xls`, `xlsx`, `ppt`, `pptx`), audio (`mp3`, `m4a`, `aac`, `wav`, `ogg`), video (`mp4`, `mov`, `webm`), `dcm`. A content type of `application/octet-stream` is accepted for an allowed extension. Anything else (e.g. `html`, `svg`, executables) → `415`.
 
 **Responses:**
 
-- `200` / `201` with `MongoMessageSerializer` payload (implementation returns serializer data; treat as success body).
-- `400` — missing/invalid `conversationId`, invalid ObjectId, or empty text when no file.
+- `200` with the `MongoMessageSerializer` payload.
+- `400` — missing/malformed `conversationId`, empty text when there is no file, empty file.
+- `403` — the caller is not a participant of the conversation, or org/location access fails.
+- `404` `{"error": "Conversation not found"}` — the conversation does not exist.
+- `404` `{"error": "replyTo message not found"}` — `replyTo` is unknown, malformed, or belongs to another conversation.
+- `413` / `415` `{"error": "..."}` — attachment too large / type not allowed.
+- `502` `{"error": "File upload failed"}` — the storage backend rejected the upload; nothing was saved.
+
+**Side effects** (identical to sending over the chat socket, §7.3): `chat_message_echo` to the conversation's sockets, `new_message_notification` + `unread_count` to the other participants' notification sockets (§7.2), and a push notification queued for participants who are not currently viewing the conversation.
 
 ---
 
@@ -789,7 +820,7 @@ This matrix describes **what the code enforces today**, not only role **labels**
 
 ## 7. WebSocket APIs
 
-**ASGI root** (no `/api` prefix). **Auth:** `TokenAuthMiddleware` — pass **`?token=<DRF_TOKEN>`**.
+**ASGI root** (no `/api` prefix). **Auth:** `TokenAuthMiddleware` — pass **`?token=<DRF_TOKEN>`**. A missing, empty or invalid token leaves the connection anonymous, and every consumer refuses anonymous connections during the handshake.
 
 | Path | Consumer | Purpose |
 |------|----------|---------|
@@ -829,7 +860,11 @@ This matrix describes **what the code enforces today**, not only role **labels**
 { "type": "ping" }
 ```
 
-### 7.2 `NotificationConsumer`
+`ping` is answered with `{ "type": "pong" }` to the sender only. A connection without a valid token is refused.
+
+### 7.2 `NotificationConsumer` (`/notifications/`)
+
+One socket per signed-in client. Carries the unread badge, new-message notifications and presence. A connection without a valid token is refused (handshake rejected).
 
 **Client → server:**
 
@@ -837,34 +872,152 @@ This matrix describes **what the code enforces today**, not only role **labels**
 { "type": "heartbeat" }
 ```
 
-**Server → client:** `new_message_notification`, `unread_count`, `user_status`, etc.
+Send every ~20 seconds: keeps the user online (the server-side heartbeat expires after 60 seconds). Answered with `pong`.
 
-### 7.3 `VoxChatConsumer`
+```json
+{ "type": "ping" }
+```
+
+Connection check. Answered with `pong`. Frames without a `type`, or that are not a JSON object, are ignored.
+
+**Server → client:**
+
+`unread_count` — sent once right after connecting, and again whenever the number changes (a message arrives for the user, or the user marks a conversation read). `unread_count` is the user's **total** unread messages across all their conversations (the sum of `unreadCount` of §3.15), independent of organization/location. It is authoritative: replace any locally kept counter with it.
+
+```json
+{ "type": "unread_count", "unread_count": 3 }
+```
+
+`new_message_notification` — sent to every participant of a conversation except the sender when a message is saved (over the chat socket, through `POST /api/save-message/`, or a consult system message). Sent whether or not the recipient has the conversation open. `message` is the same `MongoMessageSerializer` object as in `chat_message_echo` (§7.3). It is always followed by an `unread_count`.
+
+```json
+{
+  "type": "new_message_notification",
+  "conversationId": "65f0c0c0c0c0c0c0c0c0c0c1",
+  "message": {
+    "id": "65f0c0c0c0c0c0c0c0c0c0c9",
+    "conversationId": "65f0c0c0c0c0c0c0c0c0c0c1",
+    "senderId": "42",
+    "senderName": "Jane Doe",
+    "content": "Hello",
+    "type": "text",
+    "timestamp": "2025-03-28T10:05:00Z",
+    "isEdited": false,
+    "isDeleted": false,
+    "readBy": [],
+    "locationId": "2",
+    "organizationId": "1",
+    "replyTo": null
+  }
+}
+```
+
+`user_status` — a user of one of the caller's organizations came online / went offline. A user with several tabs or devices goes offline only when the last connection closes.
+
+```json
+{ "type": "user_status", "user_id": "99", "status": "online" }
+```
+
+`pong` — reply to `heartbeat` / `ping`, to the sender only.
+
+```json
+{ "type": "pong" }
+```
+
+### 7.3 `VoxChatConsumer` (`/voxchats/{conversation_id}/`)
+
+Only **participants** of the conversation can connect. The handshake is rejected (HTTP 403, no close code visible to browsers) when the token is missing/invalid, the conversation does not exist, or the user is not a participant.
+
+While the socket is open the user counts as *viewing* the conversation and gets no push notification for its messages.
 
 **Client → server:**
 
 ```json
 {
   "type": "chat_message",
-  "conversationId": "65f0...",
   "content": "Hello",
-  "messageType": "text",
-  "locationId": "2",
-  "organizationId": "1",
   "replyTo": null
 }
 ```
 
+The message is always saved in the conversation of the socket's URL as a `text` message, with the conversation's own organization and location. `conversationId`, `messageType`, `organizationId` and `locationId` in the payload are ignored. `replyTo` is the id of a message of the same conversation. Sending also marks the conversation read for the sender.
+
 ```json
-{ "type": "typing", "status": true }
+{ "type": "typing", "status": "typing" }
 ```
+
+`status` is `"typing"` or `"stop_typing"`; it is relayed as is.
 
 ```json
 { "type": "read_messages" }
 ```
 
+Marks everything in the conversation read for the caller.
+
 ```json
-{ "type": "presence_updates", "user_id": "99", "status": "online" }
+{ "type": "presence_updates" }
+```
+
+Asks for the other participant's current status (direct conversations); answered with a `presence` event to the asker only. Clients cannot announce presence.
+
+```json
+{ "type": "ping" }
+```
+
+Connection check, answered with `pong`. Frames without a `type`, or that are not a JSON object, are ignored.
+
+**Server → client:**
+
+`last_50_messages` — sent once after connecting: the latest 50 messages, oldest first. `message_count` is the number of messages in this event; `has_more` tells whether older ones exist (fetch them with §3.16).
+
+```json
+{ "type": "last_50_messages", "messages": [ { "...": "MongoMessageSerializer" } ], "message_count": 1, "has_more": false }
+```
+
+`chat_message_echo` — a message was saved in the conversation (by anyone, including the caller; over the socket or REST).
+
+```json
+{ "type": "chat_message_echo", "message": { "...": "MongoMessageSerializer" } }
+```
+
+`typing` — relayed to everyone in the conversation, including the sender (filter on `userId`). `username` is the user's display name.
+
+```json
+{ "type": "typing", "userId": "42", "username": "Jane Doe", "conversationId": "65f0...", "status": "typing" }
+```
+
+`presence` — **direct conversations only**: the status of the other participant. Sent once after connecting, whenever that user goes online/offline, and in reply to `presence_updates`. `last_seen` is an ISO timestamp or `null`.
+
+```json
+{ "type": "presence", "user_id": "99", "status": "offline", "last_seen": "2025-03-28T10:06:00+00:00" }
+```
+
+`last_read_update` and `message_read_by_user` — a participant (`userId`) read the conversation up to `lastReadAt` / `readAt` (same instant). Both go to every socket of the conversation, including the reader's. Every message with `timestamp <= readAt` now has that user in `readBy`.
+
+```json
+{ "type": "last_read_update", "userId": "99", "conversationId": "65f0...", "lastReadAt": "2025-03-28T10:06:00+00:00" }
+```
+
+```json
+{ "type": "message_read_by_user", "userId": "99", "userName": "John Roe", "conversationId": "65f0...", "readAt": "2025-03-28T10:06:00+00:00" }
+```
+
+`read_messages_ack` — to the socket that sent `read_messages` (or a `chat_message`) only. The reader's notification sockets also get a fresh `unread_count` (§7.2).
+
+```json
+{ "type": "read_messages_ack", "conversationId": "65f0...", "lastReadAt": "2025-03-28T10:06:00+00:00" }
+```
+
+`pong` — reply to `ping`, to the sender only.
+
+```json
+{ "type": "pong" }
+```
+
+`error` — a `chat_message` was not saved. `code` is one of `empty_message`, `reply_not_found`, `not_participant` (the user was removed from the conversation; the socket is then closed with code `4403`).
+
+```json
+{ "type": "error", "code": "reply_not_found", "message": "The message being replied to was not found." }
 ```
 
 ---
@@ -902,7 +1055,7 @@ The base project may **not** define DRF `DEFAULT_THROTTLE_CLASSES`. **Recommende
 | Endpoint | Format | Storage |
 |----------|--------|---------|
 | `POST /api/messages/image/` | `multipart/form-data` | `Message.file` — local or configured `DEFAULT_FILE_STORAGE` |
-| `POST /api/save-message/` | `multipart` or JSON | Files → **S3-compatible** via `upload_to_spaces` |
+| `POST /api/save-message/` | `multipart` or JSON | Files → **S3-compatible** via `upload_to_spaces`; size and type limits in §3.17 |
 | Profile / org images | `multipart` on respective serializers | Per `MEDIA` / Spaces settings |
 
 **Headers example:**

@@ -64,6 +64,8 @@ def get_user(scope):
         )
     token = scope["token"]
     user = None
+    if not token:
+        return AnonymousUser()
     try:
         auth = TokenAuthentication()
         user = auth.authenticate_credentials(token)
@@ -86,8 +88,10 @@ class TokenAuthMiddleware:
         # Look up user from query string (you should also do things like
         # checking if it is a valid user ID, or if scope["user"] is already
         # populated).
-        query_params = parse_qs(scope["query_string"].decode())
-        token = query_params["token"][0]
+        # A missing or empty token leaves the connection anonymous; the
+        # consumers close anonymous connections.
+        query_params = parse_qs(scope.get("query_string", b"").decode(errors="ignore"))
+        token = (query_params.get("token") or [""])[0]
         scope["token"] = token
         scope["user"] = await get_user(scope)
         return await self.app(scope, receive, send)

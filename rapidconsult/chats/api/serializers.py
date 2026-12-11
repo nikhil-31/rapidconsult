@@ -189,12 +189,13 @@ class MongoMessageSerializer(serializers.Serializer):
                     "content": obj.replyTo.content,
                     "type": obj.replyTo.type,
                     "timestamp": obj.replyTo.timestamp.isoformat() if obj.replyTo.timestamp else None,
+                    # The replied-to message's own attachment, not the reply's
                     "media": {
-                        "url": obj.media.url,
-                        "filename": obj.media.filename,
-                        "size": obj.media.size,
-                        "mimeType": obj.media.mimeType,
-                    } if obj.media else None,
+                        "url": obj.replyTo.media.url,
+                        "filename": obj.replyTo.media.filename,
+                        "size": obj.replyTo.media.size,
+                        "mimeType": obj.replyTo.media.mimeType,
+                    } if obj.replyTo.media else None,
                 }
             except Exception:
                 return str(obj.replyTo)  # fallback to ID if not a full object

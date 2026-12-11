@@ -1,11 +1,9 @@
 import datetime
 
-from asgiref.sync import async_to_sync
 from bson import ObjectId
-from channels.layers import get_channel_layer
 from rest_framework.exceptions import ValidationError
 
-from rapidconsult.chats.api.serializers import MongoMessageSerializer
+from rapidconsult.chats.events import broadcast_new_message
 from rapidconsult.chats.utils import update_user_conversation
 from rapidconsult.chats.mongo.models import (
     Conversation, Participant, GroupSettings, DirectMessageInfo, GroupChatInfo, User
@@ -16,6 +14,11 @@ from rapidconsult.scheduling.models import Consultation
 
 
 def create_direct_message_conv(user1_id, user2_id, organization_id, location_id, system_message=True):
+    # Mongo stores every id as a string
+    user1_id, user2_id = str(user1_id), str(user2_id)
+    organization_id = None if organization_id is None else str(organization_id)
+    location_id = None if location_id is None else str(location_id)
+
     existing_users = User.objects(sql_user_id__in=[str(user1_id), str(user2_id)]).only("sql_user_id")
     if existing_users.count() != 2:
         raise ValidationError({"detail": "One or more users do not exist."})
@@ -47,7 +50,7 @@ def create_direct_message_conv(user1_id, user2_id, organization_id, location_id,
         if not other_user:
             raise ValidationError({"detail": "One or more users do not exist."})
 
-        user_conv = UserConversation(
+        UserConversation(
             _id=str(ObjectId()),
             userId=uid,
             conversationId=str(conv.id),
@@ -63,15 +66,13 @@ def create_direct_message_conv(user1_id, user2_id, organization_id, location_id,
             organizationId=organization_id,
         ).save()
 
-        print(user_conv)
-
     return conv
 
 
 def create_group_chat(created_by_id, name, description, member_ids, location_id, organization_id, unit_id):
-    # Ensure creator is in members
-    if created_by_id not in member_ids:
-        member_ids.append(created_by_id)
+    # Mongo stores every id as a string. Ensure creator is in members, without duplicates
+    created_by_id = str(created_by_id)
+    member_ids = list(dict.fromkeys([str(member_id) for member_id in member_ids] + [created_by_id]))
 
     # Verify all members exist in Mongo
     existing_users = User.objects(sql_user_id__in=member_ids).only("sql_user_id", "displayName")
@@ -86,7 +87,7 @@ def create_group_chat(created_by_id, name, description, member_ids, location_id,
             Participant(
                 userId=uid.sql_user_id,
                 name=uid.displayName,
-                role="owner" if uid == created_by_id else "member",
+                role="owner" if uid.sql_user_id == created_by_id else "member",
                 joinedAt=datetime.datetime.utcnow()
             )
             for uid in existing_users
@@ -178,8 +179,6 @@ def remove_user_from_group_chat(unit_id: str, user_id: str):
     conversation = Conversation.objects(unitId=str(unit_id), type="group").first()
     if not conversation:
         return None
-
-    print(user_id)
 
     if not User.objects(sql_user_id=user_id).only("sql_user_id").first():
         raise ValidationError({"detail": "User does not exist."})
@@ -276,15 +275,8 @@ def create_system_message(user1_id: str, user2_id: str, organization_id: str, lo
     # Update user conversation
     update_user_conversation(msg)
 
-    # Broadcast over WebSocket
-    channel_layer = get_channel_layer()
-    # Broadcast to group
-    async_to_sync(channel_layer.group_send)(
-        str(conversation_id),
-        {
-            "type": "chat_message_echo",
-            "message": MongoMessageSerializer(msg).data,
-        }
-    )
+    # Broadcast over WebSocket: chat_message_echo to the conversation, plus
+    # new_message_notification / unread_count to the receiver's notification socket
+    broadcast_new_message(msg, conv)
 
     return msg
