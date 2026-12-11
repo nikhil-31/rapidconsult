@@ -1,120 +1,80 @@
 import logging
 
 from .models import UserDevice
-from .providers import APNSNotificationProvider, FCMNotificationProvider
+from .providers import SendResult, get_provider
 
 logger = logging.getLogger(__name__)
 
-# Initialize providers
-# In a real app, you might want to load these dynamically or via settings
-fcm_provider = FCMNotificationProvider()
-apns_provider = APNSNotificationProvider()
+# Which provider delivers each ``UserDevice.type``. Web tokens go through FCM.
+PROVIDER_DEVICE_TYPES = {
+    "fcm": ("fcm", "web"),
+    "apns": ("apns",),
+}
 
 
-def _clean_tokens(queryset):
-    """Return list of non-empty registration IDs from the given queryset."""
-    return [
-        token
-        for token in queryset.values_list("registration_id", flat=True)
-        if token and str(token).strip()
-    ]
+def tokens_for_users(user_ids, provider_name):
+    """Return the active, non-empty push tokens of the given users for a provider."""
+    tokens = UserDevice.objects.filter(
+        user_id__in=list(user_ids),
+        active=True,
+        type__in=PROVIDER_DEVICE_TYPES[provider_name],
+    ).values_list("registration_id", flat=True)
+    return [token for token in tokens if token and str(token).strip()]
+
+
+def deliver(provider_name, tokens, title, body, data=None):
+    """Send to ``tokens`` through one provider and deactivate dead tokens.
+
+    Only tokens the push service reported as permanently invalid are
+    deactivated. An unavailable provider, a transient failure or a rejected
+    payload never touches a device row. Never raises for a provider problem;
+    returns the provider's ``SendResult`` so callers can retry
+    ``retryable_tokens``.
+    """
+    tokens = list(tokens or [])
+    if not tokens:
+        return SendResult()
+
+    try:
+        result = get_provider(provider_name).send(tokens, title, body, data)
+    except Exception as exc:  # noqa: BLE001
+        # Providers are meant to catch their own errors; if one leaks, nothing
+        # is known about the tokens, so treat the send as retryable.
+        logger.error(
+            "%s provider raised %s for %s token(s)",
+            provider_name,
+            type(exc).__name__,
+            len(tokens),
+        )
+        return SendResult(retryable_tokens=tokens)
+
+    if result.invalid_tokens:
+        deactivated = UserDevice.objects.filter(
+            registration_id__in=result.invalid_tokens,
+            type__in=PROVIDER_DEVICE_TYPES[provider_name],
+        ).update(active=False)
+        logger.info(
+            "Deactivated %s permanently invalid %s token(s).",
+            deactivated,
+            provider_name,
+        )
+
+    return result
 
 
 def send_notification(user, title, body, data=None):
+    """Send a notification synchronously to all active devices of ``user``.
+
+    Android / web go through FCM, iOS through APNs. Prefer the
+    ``send_message_push`` Celery task for chat messages: it resolves the
+    recipients itself, honours mutes and retries transient failures.
     """
-    Send notification to all active devices of the user (Android/Web via FCM,
-    iOS via APNS).
-    """
-    logger.info(
-        "Attempting to send notification to user %s (%s): %s",
-        user.id,
-        getattr(user, "username", "N/A"),
-        title,
-    )
+    sent = 0
+    for provider_name in PROVIDER_DEVICE_TYPES:
+        tokens = tokens_for_users([user.id], provider_name)
+        if not tokens:
+            continue
+        result = deliver(provider_name, tokens, title, body, data)
+        sent += result.success_count
 
-    # Get all active devices for the user
-    devices = UserDevice.objects.filter(user=user, active=True)
-    total_devices = devices.count()
-    logger.info("Found %s active device(s) for user %s", total_devices, user.id)
-
-    if total_devices == 0:
-        logger.warning(
-            "No active devices found for user %s. Notification not sent.",
-            user.id,
-        )
-        return
-
-    # Web tokens are also delivered through FCM
-    fcm_tokens = _clean_tokens(devices.filter(type__in=("fcm", "web")))
-    logger.info(
-        "Retrieved %s valid FCM/web token(s) for user %s",
-        len(fcm_tokens),
-        user.id,
-    )
-
-    # Get APNS tokens (iOS)
-    apns_tokens = _clean_tokens(devices.filter(type="apns"))
-    logger.info(
-        "Retrieved %s valid APNS token(s) for user %s",
-        len(apns_tokens),
-        user.id,
-    )
-
-    if not fcm_tokens and not apns_tokens:
-        logger.warning(
-            "No valid push tokens (FCM/APNS) found for user %s. "
-            "Notification not sent.",
-            user.id,
-        )
-        return
-
-    # Send via FCM
-    if fcm_tokens:
-        logger.info(
-            "Sending FCM notification to %s device(s): %s - %s",
-            len(fcm_tokens),
-            title,
-            body,
-        )
-        failed_fcm = fcm_provider.send(fcm_tokens, title, body, data)
-        if failed_fcm:
-            deactivated_count = UserDevice.objects.filter(
-                registration_id__in=failed_fcm
-            ).update(active=False)
-            logger.info(
-                "Deactivated %s invalid FCM token(s) for user %s.",
-                deactivated_count,
-                user.id,
-            )
-        else:
-            logger.info(
-                "Successfully sent FCM notification to all %s device(s) for user %s",
-                len(fcm_tokens),
-                user.id,
-            )
-
-    # Send via APNS (iOS)
-    if apns_tokens:
-        logger.info(
-            "Sending APNS notification to %s iOS device(s): %s - %s",
-            len(apns_tokens),
-            title,
-            body,
-        )
-        failed_apns = apns_provider.send(apns_tokens, title, body, data)
-        if failed_apns:
-            deactivated_count = UserDevice.objects.filter(
-                registration_id__in=failed_apns
-            ).update(active=False)
-            logger.info(
-                "Deactivated %s invalid APNS token(s) for user %s.",
-                deactivated_count,
-                user.id,
-            )
-        else:
-            logger.info(
-                "Successfully sent APNS notification to all %s iOS device(s) for user %s",
-                len(apns_tokens),
-                user.id,
-            )
-
+    logger.info("Push to user %s: delivered to %s device(s).", user.id, sent)
