@@ -233,6 +233,12 @@ const ChatView: React.FC<ChatViewProps> = ({conversation, onNewMessage, onConver
             case "message_read_by_user":
                 updateMessages((prev) => applyReadReceipt(prev, data.userId, data.readAt));
                 break;
+            case "error":
+                // The server refused a message (empty, bad reply target, not a participant).
+                antdMessage.error(
+                    typeof data.message === "string" ? data.message : "Message could not be sent."
+                );
+                break;
             default:
                 break;
         }
