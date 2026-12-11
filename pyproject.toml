@@ -6,6 +6,9 @@ python_files = [
     "tests.py",
     "test_*.py",
 ]
+# pytest-asyncio: async tests need an explicit @pytest.mark.asyncio
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
 
 # ==== Coverage ====
 [tool.coverage.run]

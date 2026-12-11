@@ -8,6 +8,7 @@ from django.views import defaults as default_views
 from drf_spectacular.views import SpectacularAPIView
 from drf_spectacular.views import SpectacularSwaggerView
 
+from rapidconsult.users.api.throttling import AuthTokenRateThrottle
 from rapidconsult.users.api.views import CustomObtainAuthTokenView
 from rapidconsult.chats.views import HomePageView
 from rapidconsult.chats.api.views import ImageMessageUploadView
@@ -35,7 +36,11 @@ urlpatterns += [
     path('api/messages/image/', ImageMessageUploadView.as_view()),
     # DRF auth token
     # path("api/auth-token/", obtain_auth_token, name="obtain_auth_token"),
-    path("api/auth-token/", CustomObtainAuthTokenView.as_view(), name="obtain_auth_token"),
+    path(
+        "api/auth-token/",
+        CustomObtainAuthTokenView.as_view(throttle_classes=[AuthTokenRateThrottle]),
+        name="obtain_auth_token",
+    ),
     path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
     path(
         "api/docs/",

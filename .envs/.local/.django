@@ -3,11 +3,13 @@
 USE_DOCKER=yes
 IPYTHONDIR=/app/.ipython
 DJANGO_DEBUG=True
+# Static/media on DigitalOcean Spaces; off locally (files go to ./staticfiles and ./mediafiles)
+USE_SPACES=False
 FRONTEND_URL=http://localhost:3000
 # Redis
 # ------------------------------------------------------------------------------
 REDIS_URL=redis://redis:6379/0
-REDIS_HOST=127.0.0.1
+REDIS_HOST=redis
 REDIS_PORT=6379
 
 # Celery
@@ -17,4 +19,11 @@ REDIS_PORT=6379
 CELERY_FLOWER_USER=debug
 CELERY_FLOWER_PASSWORD=debug
 
-
+# MongoDB (chat storage) - matches the `mongo` service in docker-compose.local.yml
+# ------------------------------------------------------------------------------
+MONGO_DB_NAME=rapidconsult
+MONGO_DB_USERNAME=debug
+MONGO_DB_PASSWORD=debug
+MONGO_DB_HOST=mongo
+MONGO_DB_PORT=27017
+MONGO_DB_AUTH_SOURCE=admin

@@ -179,7 +179,7 @@ MIDDLEWARE = [
 # STATIC AND MEDIA - DIGITAL OCEAN
 # ------------------------------------------------------------------------------
 # https://docs.djangoproject.com/en/3.2/howto/static-files/
-USE_SPACES = env('USE_SPACES') == 'TRUE'
+USE_SPACES = env.bool("USE_SPACES", default=False)
 
 if USE_SPACES:
     # settings
@@ -375,6 +375,11 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
+    # Only applied by views that opt in (see rapidconsult/users/api/throttling.py).
+    # A rate of None disables that scope.
+    "DEFAULT_THROTTLE_RATES": {
+        "auth_token": env("AUTH_TOKEN_THROTTLE_RATE", default="10/min"),
+    },
 }
 
 # django-cors-headers - https://github.com/adamchainz/django-cors-headers#setup
@@ -395,7 +400,7 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [(env("REDIS_HOST"), env.int("REDIS_PORT"))],
+            "hosts": [(env("REDIS_HOST", default="redis"), env.int("REDIS_PORT", default=6379))],
         },
     },
 }
@@ -408,14 +413,17 @@ CORS_ALLOWED_ORIGINS = [
 ]
 # Mongo Settings
 # ------------------------------------------------------------------------------
-connect(
-    db=env("MONGO_DB_NAME"),
-    username=env("MONGO_DB_USERNAME"),
-    password=env("MONGO_DB_PASSWORD"),
-    host=env("MONGO_DB_HOST"),
-    port=int(env("MONGO_DB_PORT", default=27017)),
-    authentication_source=env("MONGO_DB_AUTH_SOURCE"),
-)
+MONGO_DB_NAME = env("MONGO_DB_NAME")
+# Everything except the database name; config/settings/test.py reuses this to
+# reconnect to a separate throwaway database.
+MONGO_CONNECTION_KWARGS = {
+    "username": env("MONGO_DB_USERNAME"),
+    "password": env("MONGO_DB_PASSWORD"),
+    "host": env("MONGO_DB_HOST"),
+    "port": int(env("MONGO_DB_PORT", default=27017)),
+    "authentication_source": env("MONGO_DB_AUTH_SOURCE"),
+}
+connect(db=MONGO_DB_NAME, **MONGO_CONNECTION_KWARGS)
 
 # FCM configuration
 FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / "config/creds/service_account.json"

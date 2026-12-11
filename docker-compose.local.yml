@@ -2,6 +2,7 @@ volumes:
   rapidconsult_local_postgres_data: {}
   rapidconsult_local_postgres_data_backups: {}
   rapidconsult_local_redis_data: {}
+  rapidconsult_local_mongo_data: {}
 
 services:
   django: &django
@@ -13,6 +14,7 @@ services:
     depends_on:
       - postgres
       - redis
+      - mongo
     volumes:
       - .:/app:z
     env_file:
@@ -42,6 +44,16 @@ services:
     volumes:
       - rapidconsult_local_redis_data:/data
 
+  # Chat storage. Credentials must match MONGO_DB_* in .envs/.local/.django.
+  # Not published to the host; reach it with `docker compose exec mongo mongosh`.
+  mongo:
+    image: docker.io/mongo:7
+    container_name: rapidconsult_local_mongo
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: debug
+      MONGO_INITDB_ROOT_PASSWORD: debug
+    volumes:
+      - rapidconsult_local_mongo_data:/data/db
 
   celeryworker:
     <<: *django
@@ -50,6 +62,7 @@ services:
     depends_on:
       - redis
       - postgres
+      - mongo
     ports: []
     command: /start-celeryworker
 
@@ -60,6 +73,7 @@ services:
     depends_on:
       - redis
       - postgres
+      - mongo
     ports: []
     command: /start-celerybeat
 
