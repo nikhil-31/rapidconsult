@@ -1,3 +1,6 @@
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 
 from config.roles import get_permissions_for_role
@@ -22,9 +25,17 @@ class UserOrgProfileCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserOrgProfile
         fields = ['organization', 'role', 'job_title']
+        extra_kwargs = {
+            # A profile without an organization would escape every org-scoped check.
+            "organization": {"required": True, "allow_null": False},
+        }
 
 
 class UserSerializer(serializers.ModelSerializer):
+    """
+    Authorization (who may create or edit which user, and in which organization)
+    is enforced by UserViewSet; this serializer only validates the data.
+    """
     org_profile = UserOrgProfileCreateSerializer(write_only=True)
     password = serializers.CharField(write_only=True)
     organizations = serializers.SerializerMethodField()
@@ -52,25 +63,33 @@ class UserSerializer(serializers.ModelSerializer):
             orgs_data.append(org_data)
         return orgs_data
 
-    def get_queryset(self):
-        user = self.request.user
-        org_profiles = user.org_profiles.all()
-        if not org_profiles.exists():
-            return User.objects.none()
+    def validate(self, attrs):
+        password = attrs.get("password")
+        if password is not None:
+            # Validate against the user as it will be after this request, so the
+            # similarity validator sees the new username / name / email.
+            candidate = User(
+                username=attrs.get("username", getattr(self.instance, "username", "")),
+                name=attrs.get("name", getattr(self.instance, "name", None)),
+                email=attrs.get("email", getattr(self.instance, "email", "")),
+            )
+            try:
+                validate_password(password, user=candidate)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({"password": list(exc.messages)})
+        return attrs
 
-        org_ids = [org_profile.organization_id for org_profile in org_profiles]
-        return User.objects.filter(org_profiles__organization_id__in=org_ids).distinct()
-
+    @transaction.atomic
     def create(self, validated_data):
         org_profile_data = validated_data.pop("org_profile")
-        password = validated_data.pop("password", None)
-        user = User.objects.create(**validated_data)
-        if password:
-            user.set_password(password)
+        password = validated_data.pop("password")
+        user = User(**validated_data)
+        user.set_password(password)
         user.save()
         UserOrgProfile.objects.create(user=user, **org_profile_data)
         return user
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         password = validated_data.pop("password", None)
         org_profile_data = validated_data.pop("org_profile", None)
@@ -84,14 +103,16 @@ class UserSerializer(serializers.ModelSerializer):
         instance.save()
 
         # Update org profile if included
-        if org_profile_data:
+        if org_profile_data and org_profile_data.get("organization"):
             user_org_profile = instance.org_profiles.filter(
-                organization_id=org_profile_data["organization"]
+                organization=org_profile_data["organization"]
             ).first()
 
             if user_org_profile:
-                user_org_profile.role_id = org_profile_data.get("role", user_org_profile.role_id)
-                user_org_profile.job_title = org_profile_data.get("job_title", user_org_profile.job_title)
+                if "role" in org_profile_data:
+                    user_org_profile.role = org_profile_data["role"]
+                if "job_title" in org_profile_data:
+                    user_org_profile.job_title = org_profile_data["job_title"]
                 user_org_profile.save()
 
         return instance

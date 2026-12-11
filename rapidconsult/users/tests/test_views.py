@@ -12,7 +12,7 @@ from django.test import RequestFactory
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 
-from rapidconsult.users.forms import UserAdminChangeForm
+from rapidconsult.users.forms import CustomUserChangeForm
 from rapidconsult.users.models import User
 from rapidconsult.users.tests.factories import UserFactory
 from rapidconsult.users.views import UserRedirectView
@@ -63,7 +63,7 @@ class TestUserUpdateView:
         view.request = request
 
         # Initialize the form
-        form = UserAdminChangeForm()
+        form = CustomUserChangeForm()
         form.cleaned_data = {}
         form.instance = user
         view.form_valid(form)

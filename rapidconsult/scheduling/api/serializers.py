@@ -19,11 +19,30 @@ class AddressSerializer(serializers.ModelSerializer):
 
 
 class OrganizationSerializer(serializers.ModelSerializer):
-    address = AddressSerializer()
+    address = AddressSerializer(required=False, allow_null=True)
 
     class Meta:
         model = Organization
         fields = '__all__'
+
+    def create(self, validated_data):
+        address_data = validated_data.pop("address", None)
+        if address_data:
+            validated_data["address"] = Address.objects.create(**address_data)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        if "address" in validated_data:
+            address_data = validated_data.pop("address")
+            if address_data is None:
+                instance.address = None
+            elif instance.address:
+                for key, value in address_data.items():
+                    setattr(instance.address, key, value)
+                instance.address.save()
+            else:
+                instance.address = Address.objects.create(**address_data)
+        return super().update(instance, validated_data)
 
 
 class LocationSerializer(serializers.ModelSerializer):
@@ -122,8 +141,10 @@ class UserOrgProfileSerializer(serializers.ModelSerializer):
 
 
 class UserProfileSerializer(serializers.ModelSerializer):
-    contacts = ContactSerializer(source='phone_numbers', many=True)
-    organizations = UserOrgProfileSerializer(source='org_profiles', many=True)
+    # Contacts are managed through /api/contacts/, org profiles (role, job title,
+    # allowed locations) by org admins through /api/users/ and /api/allowed-location/.
+    contacts = ContactSerializer(source='phone_numbers', many=True, read_only=True)
+    organizations = UserOrgProfileSerializer(source='org_profiles', many=True, read_only=True)
 
     class Meta:
         model = User
@@ -156,6 +177,7 @@ class UnitWriteSerializer(serializers.ModelSerializer):
         members_data = validated_data.pop('unitmembership_set', [])
         unit = Unit.objects.create(**validated_data)
         for member in members_data:
+            member.pop('unit', None)  # the membership always belongs to the unit being written
             UnitMembership.objects.create(unit=unit, **member)
         return unit
 
@@ -168,6 +190,7 @@ class UnitWriteSerializer(serializers.ModelSerializer):
         if members_data is not None:
             instance.unitmembership_set.all().delete()
             for member in members_data:
+                member.pop('unit', None)
                 UnitMembership.objects.create(unit=instance, **member)
         return instance
 
@@ -349,3 +372,70 @@ class ConsultationSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
         read_only_fields = ['created_at', 'updated_at']
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+
+        if self.instance is None:
+            organization = attrs.get("organization")
+            location = attrs.get("location")
+            if organization is None:
+                raise serializers.ValidationError({"organization_id": "This field is required."})
+            if location is None:
+                raise serializers.ValidationError({"location_id": "This field is required."})
+            if location.organization_id != organization.id:
+                raise serializers.ValidationError(
+                    {"location_id": "Location does not belong to this organization."}
+                )
+
+            # The referring doctor is always the caller, whatever the client sent.
+            caller_profile = None
+            if user is not None and user.is_authenticated:
+                caller_profile = user.org_profiles.filter(organization=organization).first()
+            if caller_profile is None:
+                raise serializers.ValidationError(
+                    {"organization_id": "You do not belong to this organization."}
+                )
+            if not caller_profile.allowed_locations.filter(pk=location.pk).exists():
+                raise serializers.ValidationError(
+                    {"location_id": "You do not have access to this location."}
+                )
+            attrs["referred_by_doctor"] = caller_profile
+
+            if attrs.get("referred_to_doctor") is None:
+                raise serializers.ValidationError({"referred_to_doctor_id": "This field is required."})
+        else:
+            # Who referred the patient, and where from, cannot be rewritten afterwards.
+            attrs.pop("referred_by_doctor", None)
+            attrs.pop("organization", None)
+            attrs.pop("location", None)
+            organization = self.instance.organization
+
+        organization_id = getattr(organization, "id", None)
+
+        referred_to = attrs.get("referred_to_doctor")
+        if referred_to is not None and referred_to.organization_id != organization_id:
+            raise serializers.ValidationError(
+                {"referred_to_doctor_id": "Doctor does not belong to this organization."}
+            )
+
+        department = attrs.get("department")
+        if department is not None and (
+            department.location is None or department.location.organization_id != organization_id
+        ):
+            raise serializers.ValidationError(
+                {"department_id": "Department does not belong to this organization."}
+            )
+
+        unit = attrs.get("unit")
+        if unit is not None and (
+            unit.department is None
+            or unit.department.location is None
+            or unit.department.location.organization_id != organization_id
+        ):
+            raise serializers.ValidationError(
+                {"unit_id": "Unit does not belong to this organization."}
+            )
+
+        return attrs

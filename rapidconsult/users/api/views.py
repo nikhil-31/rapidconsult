@@ -2,6 +2,7 @@ from django.db.models.query_utils import Q
 from rest_framework import status
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.mixins import ListModelMixin
 from rest_framework.mixins import RetrieveModelMixin
 from rest_framework.mixins import UpdateModelMixin
@@ -10,6 +11,12 @@ from rest_framework.viewsets import GenericViewSet
 from rest_framework.authtoken.models import Token
 
 from rapidconsult.users.models import User, Contact
+from rapidconsult.scheduling.api.permissions import (
+    IsSelfOrOrgAdminOrReadOnly,
+    admin_org_ids,
+    check_org_admin_or_raise,
+    visible_users_queryset,
+)
 from rapidconsult.scheduling.api.serializers import OrganizationSerializer, RoleSerializer, LocationSerializer
 
 from .serializers import UserSerializer
@@ -19,22 +26,68 @@ from .serializers import ContactSerializer
 
 
 class UserViewSet(RetrieveModelMixin, ListModelMixin, UpdateModelMixin, GenericViewSet):
+    """
+    Read: the caller and the members of the caller's organizations.
+    Update: the user themselves, or an admin of one of the user's organizations.
+    Changing an org profile (role, job title) and registering users is for
+    admins of that organization only.
+    """
     serializer_class = UserSerializer
+    permission_classes = [IsSelfOrOrgAdminOrReadOnly]
     queryset = User.objects.all()
     lookup_field = "username"
+
+    def get_queryset(self):
+        return visible_users_queryset(self.request.user, User.objects.all()).order_by("id")
+
+    def perform_update(self, serializer):
+        actor = self.request.user
+        target = serializer.instance
+        data = serializer.validated_data
+
+        # Changing another user's credentials lets the admin log in as them. For a
+        # user who also belongs to organizations the caller does not administer,
+        # that would hand over access to those organizations too.
+        changes_credentials = (
+            "password" in data
+            or data.get("username", target.username) != target.username
+            or data.get("email", target.email) != target.email
+        )
+        if changes_credentials and actor.pk != target.pk and not actor.is_superuser:
+            if target.org_profiles.exclude(organization_id__in=admin_org_ids(actor)).exists():
+                raise PermissionDenied(
+                    "This user also belongs to an organization you do not administer; "
+                    "you cannot change their username, email or password."
+                )
+
+        org_profile_data = data.get("org_profile")
+        if org_profile_data:
+            org = org_profile_data.get("organization")
+            if org is None:
+                raise ValidationError({"org_profile": {"organization": ["This field is required."]}})
+            # Roles and job titles are assigned by the organization's admins, never by the user
+            check_org_admin_or_raise(actor, org)
+            if not target.org_profiles.filter(organization=org).exists():
+                raise ValidationError({"org_profile": {"organization": ["User does not belong to this organization."]}})
+        serializer.save()
 
     @action(detail=False, methods=["post"], url_path="register")
     def register_user(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        # Users can only be created by an admin, inside an organization they administer
+        check_org_admin_or_raise(request.user, serializer.validated_data["org_profile"]["organization"])
         user = serializer.save()
-        return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
+        return Response(
+            UserSerializer(user, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED,
+        )
 
     @action(detail=False, methods=["get"])
     def all(self, request):
         org_id = request.query_params.get("organization_id")
         location_id = request.query_params.get("location_id")
-        queryset = self.queryset
+        queryset = self.get_queryset()
 
         # Exclude the user making the request
         queryset = queryset.exclude(id=request.user.id)
@@ -69,7 +122,7 @@ class UserViewSet(RetrieveModelMixin, ListModelMixin, UpdateModelMixin, GenericV
         if not query:
             return Response({"detail": "Missing search query"}, status=status.HTTP_400_BAD_REQUEST)
 
-        queryset = self.queryset.filter(Q(name__icontains=query)).distinct()
+        queryset = self.get_queryset().filter(Q(name__icontains=query)).distinct()
         org_id = request.query_params.get("organization_id")
         location_id = request.query_params.get("location_id")
 

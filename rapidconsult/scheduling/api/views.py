@@ -1,14 +1,13 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models.query_utils import Q
-from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_datetime
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status, mixins
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -16,7 +15,12 @@ from rest_framework.response import Response
 from rapidconsult.chats.api.mongo import handle_consult_update_system_message
 from rapidconsult.chats.api.mongo import create_group_chat, add_user_to_group_chat, remove_user_from_group_chat
 from rapidconsult.chats.api.permissions import HasOrgLocationAccess
-from rapidconsult.scheduling.api.permissions import check_org_admin_or_raise
+from rapidconsult.scheduling.api.permissions import (
+    IsOrgAdminOrReadOnly,
+    IsSelfOrOrgAdminOrReadOnly,
+    OrgScopedQuerysetMixin,
+    visible_users_queryset,
+)
 from rapidconsult.scheduling.models import Location, Department, Organization, Role, UnitMembership, Unit, OnCallShift, \
     UserOrgProfile, Consultation
 from .serializers import LocationSerializer, DepartmentSerializer, UnitSerializer, OrganizationSerializer, \
@@ -26,71 +30,63 @@ from .serializers import LocationSerializer, DepartmentSerializer, UnitSerialize
 User = get_user_model()
 
 
-class OrganizationViewSet(viewsets.ModelViewSet):
-    queryset = Organization.objects.all()
+class OrganizationViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
+    """
+    Read: organizations the caller belongs to.
+    Update/delete: admins of that organization.
+    Create: superusers only (nobody can be admin of an organization that does not exist yet).
+    """
     serializer_class = OrganizationSerializer
-    permission_classes = [IsAuthenticated]
-
-
-class LocationViewSet(viewsets.ModelViewSet):
-    serializer_class = LocationSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "pk"
 
     def get_queryset(self):
-        org_id = self.request.query_params.get("organization_id")
-        qs = Location.objects.all()
-
-        if org_id:
-            if not self.request.user.org_profiles.filter(organization_id=org_id).exists():
-                raise PermissionDenied("You do not belong to this organization.")
-            qs = qs.filter(organization_id=org_id)
-
-        return qs
+        return self.scope_to_user_orgs(Organization.objects.select_related("address").order_by("id"))
 
     def perform_create(self, serializer):
-        org = serializer.validated_data.get("organization")
-        check_org_admin_or_raise(self.request.user, org)
+        if not self.request.user.is_superuser:
+            raise PermissionDenied("Only superusers can create organizations.")
+        serializer.save()
+
+
+class LocationViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
+    serializer_class = LocationSerializer
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "organization"
+
+    def get_queryset(self):
+        return self.scope_to_user_orgs(Location.objects.select_related("organization", "address").order_by("id"))
+
+    def perform_create(self, serializer):
+        self.check_org_write(serializer.validated_data.get("organization"))
         serializer.save()
 
     def perform_update(self, serializer):
-        if 'organization' in serializer.validated_data:
-            serializer.validated_data.pop('organization')
-        check_org_admin_or_raise(self.request.user, serializer.instance.organization)
+        # The organization of a location cannot be changed
+        serializer.validated_data.pop('organization', None)
         serializer.save()
 
-    def perform_destroy(self, instance):
-        check_org_admin_or_raise(self.request.user, instance.organization)
-        instance.delete()
 
-
-class DepartmentViewSet(viewsets.ModelViewSet):
+class DepartmentViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
     serializer_class = DepartmentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "location__organization"
 
     def get_queryset(self):
-        queryset = Department.objects.select_related('location', 'location__organization').all()
+        queryset = self.scope_to_user_orgs(
+            Department.objects.select_related('location', 'location__organization').order_by("id")
+        )
         location_id = self.request.query_params.get('location_id')
-        org_id = self.request.query_params.get('organization_id')
-
-        if org_id:
-            # Filter departments through organization relationship via location
-            queryset = queryset.filter(location__organization__id=org_id)
-            if not self.request.user.org_profiles.filter(organization_id=org_id).exists():
-                raise PermissionDenied("You do not belong to this organization.")
-
         if location_id:
             queryset = queryset.filter(location_id=location_id)
-
         return queryset
 
     def perform_create(self, serializer):
-        org = serializer.validated_data['location'].organization
-        check_org_admin_or_raise(self.request.user, org)
+        self.check_org_write(serializer.validated_data['location'].organization)
         serializer.save()
 
     def perform_update(self, serializer):
         org = serializer.instance.location.organization
-        check_org_admin_or_raise(self.request.user, org)
 
         # Prevent changing organization via location reassignment
         if 'location' in serializer.validated_data:
@@ -100,21 +96,14 @@ class DepartmentViewSet(viewsets.ModelViewSet):
 
         serializer.save()
 
-    def perform_destroy(self, instance):
-        org = instance.location.organization
-        check_org_admin_or_raise(self.request.user, org)
-        instance.delete()
-
     @action(detail=False, methods=["get"], url_path="org")
     def by_organization(self, request):
         org_id = request.query_params.get("organization_id")
         if not org_id:
             return Response({"detail": "Missing organization_id"}, status=400)
 
-        if not request.user.org_profiles.filter(organization_id=org_id).exists():
-            raise PermissionDenied("You do not belong to this organization.")
-
-        queryset = Department.objects.filter(location__organization__id=org_id)
+        # get_queryset() rejects organizations the caller is not a member of
+        queryset = self.get_queryset()
 
         # Apply pagination if configured
         page = self.paginate_queryset(queryset)
@@ -127,27 +116,21 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-class UnitViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+class UnitViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "department__location__organization"
 
     def get_queryset(self):
-        org_id = self.request.query_params.get('organization_id')
-        department_id = self.request.query_params.get('department_id')
-
-        queryset = Unit.objects.select_related(
-            'department',
-            'department__location',
-            'department__location__organization'
+        queryset = self.scope_to_user_orgs(
+            Unit.objects.select_related(
+                'department',
+                'department__location',
+                'department__location__organization'
+            ).order_by("id")
         )
-
-        if org_id:
-            if not self.request.user.org_profiles.filter(organization_id=org_id).exists():
-                raise PermissionDenied("You do not belong to this organization.")
-            queryset = queryset.filter(department__location__organization_id=org_id)
-
+        department_id = self.request.query_params.get('department_id')
         if department_id:
             queryset = queryset.filter(department_id=department_id)
-
         return queryset
 
     def get_serializer_class(self):
@@ -155,83 +138,82 @@ class UnitViewSet(viewsets.ModelViewSet):
             return UnitSerializer
         return UnitWriteSerializer
 
+    @staticmethod
+    def _validate_members_org(serializer, org):
+        for member in serializer.validated_data.get('unitmembership_set', []):
+            profile = member.get('user')
+            if profile is not None and profile.organization_id != org.id:
+                raise ValidationError({"members": "Members must belong to the same organization as the unit."})
+
     def perform_create(self, serializer):
         department = serializer.validated_data['department']
         org = department.location.organization
-        # check_org_admin_or_raise(self.request.user, org)
+        self.check_org_write(org)
+        self._validate_members_org(serializer, org)
 
-        # Save the Unit first
-        unit = serializer.save()
+        with transaction.atomic():
+            # Save the Unit first
+            unit = serializer.save()
 
-        # The Current logged-in user is the creator
-        created_by_id = str(self.request.user.id)
+            # The Current logged-in user is the creator
+            created_by_id = str(self.request.user.id)
 
-        # Collect unit members
-        member_ids = list(unit.members.values_list("id", flat=True))
-        if created_by_id not in member_ids:
-            member_ids.append(created_by_id)
+            # Unit members are UserOrgProfiles; the Mongo chat is keyed by the Django User id
+            member_ids = [
+                str(user_id)
+                for user_id in unit.members.values_list("user_id", flat=True)
+                if user_id is not None
+            ]
+            if created_by_id not in member_ids:
+                member_ids.append(created_by_id)
 
-        # Create the Mongo group chat
-        create_group_chat(
-            created_by_id=created_by_id,
-            name=unit.name,
-            description=f"Group chat for unit {unit.name}",
-            member_ids=[str(mid) for mid in member_ids],
-            location_id=str(department.location_id),
-            organization_id=str(department.location.organization_id),
-            unit_id=str(unit.id),
-        )
+            # Create the Mongo group chat
+            create_group_chat(
+                created_by_id=created_by_id,
+                name=unit.name,
+                description=f"Group chat for unit {unit.name}",
+                member_ids=member_ids,
+                location_id=str(department.location_id),
+                organization_id=str(department.location.organization_id),
+                unit_id=str(unit.id),
+            )
 
     def perform_update(self, serializer):
-        department = serializer.instance.department
-        org = department.location.organization
-        check_org_admin_or_raise(self.request.user, org)
+        org = serializer.instance.department.location.organization
 
         if 'department' in serializer.validated_data:
             new_org = serializer.validated_data['department'].location.organization
             if new_org != org:
                 raise PermissionDenied("Cannot change the organization of the unit.")
+        self._validate_members_org(serializer, org)
 
         serializer.save()
 
-    def perform_destroy(self, instance):
-        org = instance.department.location.organization
-        check_org_admin_or_raise(self.request.user, org)
-        instance.delete()
 
-
-class UnitMembershipViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated]
+class UnitMembershipViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
+    permission_classes = [IsOrgAdminOrReadOnly]
     serializer_class = UnitMembershipSerializer
+    org_lookup = "unit__department__location__organization"
 
     def get_queryset(self):
         """
-        Optionally, filters UnitMemberships by `organization_id`
-        if provided as a query parameter.
+        UnitMemberships of the caller's organizations, optionally narrowed by
+        the `organization_id` and `unit_id` query parameters.
         """
-        org_id = self.request.query_params.get('organization_id')
-        unit_id = self.request.query_params.get('unit_id')
-
-        queryset = UnitMembership.objects.select_related(
-            'unit', 'unit__department', 'unit__department__location__organization',
-            'user', 'user__organization', 'user__role'
+        queryset = self.scope_to_user_orgs(
+            UnitMembership.objects.select_related(
+                'unit', 'unit__department', 'unit__department__location__organization',
+                'user', 'user__organization', 'user__role'
+            ).order_by("id")
         )
-
-        if org_id:
-            if not self.request.user.org_profiles.filter(organization_id=org_id).exists():
-                raise PermissionDenied("You do not belong to this organization.")
-            queryset = queryset.filter(
-                unit__department__location__organization_id=org_id
-            )
-
+        unit_id = self.request.query_params.get('unit_id')
         if unit_id:
             queryset = queryset.filter(unit_id=unit_id)
-
         return queryset
 
     def validate_org_membership(self, unit, user_profile):
         unit_org = unit.department.location.organization
-        if user_profile.organization != unit_org:
+        if user_profile is None or user_profile.organization != unit_org:
             raise PermissionDenied("User must belong to the same organization as the unit.")
 
     def perform_create(self, serializer):
@@ -240,9 +222,10 @@ class UnitMembershipViewSet(viewsets.ModelViewSet):
         """
         unit = serializer.validated_data.get('unit')
         user_profile = serializer.validated_data.get('user')
+        if unit is None:
+            raise ValidationError({"unit": "This field is required."})
 
-        org = unit.department.location.organization
-        check_org_admin_or_raise(self.request.user, org)
+        self.check_org_write(unit.department.location.organization)
 
         # Check if the user being assigned belongs to the same org
         self.validate_org_membership(unit, user_profile)
@@ -254,16 +237,17 @@ class UnitMembershipViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         """
-        Enforce that only org admins can update unit memberships.
+        Only org admins can update unit memberships (enforced by IsOrgAdminOrReadOnly).
         """
         unit = serializer.instance.unit
         org = unit.department.location.organization
-        check_org_admin_or_raise(self.request.user, org)
 
-        # Optional: prevent changing unit across orgs - this will not happen
         new_unit = serializer.validated_data.get('unit')
         if new_unit and new_unit.department.location.organization != org:
             raise PermissionDenied("Cannot change to a unit from another organization.")
+        new_profile = serializer.validated_data.get('user')
+        if new_profile is not None:
+            self.validate_org_membership(new_unit or unit, new_profile)
 
         membership = serializer.save()
 
@@ -273,24 +257,39 @@ class UnitMembershipViewSet(viewsets.ModelViewSet):
 
     def perform_destroy(self, instance):
         """
-        Enforce that only org admins can delete unit memberships.
+        Only org admins can delete unit memberships (enforced by IsOrgAdminOrReadOnly).
         """
-        org = instance.unit.department.location.organization
-        check_org_admin_or_raise(self.request.user, org)
-
         sql_user_id = str(instance.user.user.id)
         remove_user_from_group_chat(unit_id=instance.unit.id, user_id=sql_user_id)
 
         instance.delete()
 
 
-class UserOrgProfileViewSet(viewsets.ModelViewSet):
-    queryset = UserOrgProfile.objects.all()
+class UserOrgProfileViewSet(
+    OrgScopedQuerysetMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """
+    Read: org profiles of the caller's organizations.
+    Delete and `update-locations`: admins of the profile's organization.
+
+    Profiles are created and edited (role, job title) through /api/users/.
+    """
     serializer_class = UserOrgProfileSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "organization"
+
+    def get_queryset(self):
+        return self.scope_to_user_orgs(
+            UserOrgProfile.objects.select_related("organization", "role", "user").order_by("id")
+        )
 
     @action(detail=True, methods=['patch'], url_path='update-locations')
     def update_locations(self, request, pk=None):
+        # get_object() runs IsOrgAdminOrReadOnly against the profile's organization
         profile = self.get_object()
         serializer = UserOrgProfileLocationUpdateSerializer(
             profile,
@@ -309,14 +308,15 @@ class UserProfileViewSet(
     mixins.UpdateModelMixin,
     viewsets.GenericViewSet
 ):
+    """
+    Retrieve: the caller's own profile or that of a member of one of their organizations.
+    Update by id: the user themselves or an admin of one of their organizations.
+    """
     serializer_class = UserProfileSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsSelfOrOrgAdminOrReadOnly]
 
     def get_queryset(self):
-        return User.objects.all()
-
-    def get_object(self):
-        return get_object_or_404(self.get_queryset(), pk=self.kwargs.get("pk"))
+        return visible_users_queryset(self.request.user, User.objects.all())
 
     @action(detail=False, methods=["get", "put", "patch"])
     def me(self, request):
@@ -331,18 +331,56 @@ class UserProfileViewSet(
 
 
 class RoleViewSet(viewsets.ModelViewSet):
-    queryset = Role.objects.all()
+    """
+    Roles are global (shared by every organization) and the role name drives
+    permissions, so any authenticated user may read them but only superusers
+    may change them.
+    """
+    queryset = Role.objects.all().order_by("id")
     serializer_class = RoleSerializer
-
-
-class OnCallShiftViewSet(viewsets.ModelViewSet):
-    serializer_class = OnCallShiftSerializer
     permission_classes = [IsAuthenticated]
-    queryset = OnCallShift.objects.all()
+
+    def check_permissions(self, request):
+        super().check_permissions(request)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not request.user.is_superuser:
+            self.permission_denied(request, message="Only superusers can modify roles.")
+
+
+class OnCallShiftViewSet(OrgScopedQuerysetMixin, viewsets.ModelViewSet):
+    """
+    Read: shifts of the caller's organizations.
+    Write: org admins and roles holding the `assign_shifts` permission (config.roles).
+    """
+    serializer_class = OnCallShiftSerializer
+    permission_classes = [IsOrgAdminOrReadOnly]
+    org_lookup = "unit__department__location__organization"
+    org_write_permission = "assign_shifts"
     filter_backends = [DjangoFilterBackend, OrderingFilter]
 
+    def _validate_shift(self, unit, user_profile):
+        if unit is None or unit.department is None or unit.department.location is None:
+            raise ValidationError({"unit": "A unit is required."})
+        org = unit.department.location.organization
+        self.check_org_write(org)
+        if user_profile is None or user_profile.organization_id != getattr(org, "id", None):
+            raise ValidationError({"user": "User must belong to the same organization as the unit."})
+
+    def perform_create(self, serializer):
+        self._validate_shift(serializer.validated_data.get('unit'), serializer.validated_data.get('user'))
+        serializer.save()
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        self._validate_shift(
+            serializer.validated_data.get('unit', instance.unit),
+            serializer.validated_data.get('user', instance.user),
+        )
+        serializer.save()
+
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = self.scope_to_user_orgs(
+            OnCallShift.objects.select_related("user__user", "user__role", "unit__department__location").order_by("id")
+        )
 
         unit_id = self.request.query_params.get('unit')
         department_id = self.request.query_params.get('department')
@@ -380,7 +418,6 @@ class OnCallShiftViewSet(viewsets.ModelViewSet):
 
                 # Ensure end_dt covers the full end date (e.g., 2025-11-10 → include entire day)
                 if end_dt.time() == datetime.min.time():
-                    from datetime import timedelta
                     end_dt = end_dt + timedelta(days=1)
 
                 # Include shifts that start OR end within the range, or overlap it
