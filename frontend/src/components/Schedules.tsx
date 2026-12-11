@@ -1,4 +1,4 @@
-import {Layout, Menu, Button, Typography, Space, Skeleton, Select} from 'antd';
+import {Layout, Menu, Button, Typography, Space, Skeleton, Select, message} from 'antd';
 import dayjs from 'dayjs';
 import isBetween from "dayjs/plugin/isBetween";
 import isSameOrAfter from "dayjs/plugin/isSameOrAfter";
@@ -28,6 +28,8 @@ import {
     getShiftsByUnit,
     deleteShift
 } from "../api/services";
+import {canManageShifts} from "../utils/permissions";
+import {getApiErrorMessage} from "../utils/apiErrors";
 
 const locales: Record<string, Locale> = {'en-US': require('date-fns/locale/en-US'),};
 const {Sider, Content} = Layout;
@@ -49,6 +51,8 @@ const CalendarView: React.FC = () => {
 
     const {selectedLocation} = useOrgLocation();
     const [selectedLocationId, setSelectedLocationId] = useState<number | null>(null);
+    // The API only lets admins and roles with `assign_shifts` (managers) write shifts.
+    const canWriteShifts = canManageShifts(user, selectedLocation?.organization?.id);
 
     const [departments, setDepartments] = useState<Record<number, Department[]>>({});
     const [units, setUnits] = useState<Record<number, Unit[]>>({});
@@ -63,7 +67,7 @@ const CalendarView: React.FC = () => {
 
     // Loading
     const [loadingDepartments, setLoadingDepartments] = useState(false);
-    const [loadingUnits, setLoadingUnits] = useState<Record<number, boolean>>({});
+    const [, setLoadingUnits] = useState<Record<number, boolean>>({});
     const [loadingEvents, setLoadingEvents] = useState(false);
     const [shiftType, setShiftType] = useState<"oncall" | "outpatient">("oncall");
 
@@ -138,12 +142,18 @@ const CalendarView: React.FC = () => {
 
     const handleDeleteShift = async (id: number) => {
         try {
-            const data = await deleteShift(id)
+            await deleteShift(id)
             setEvents(prev => prev.filter(event => event.id !== id));
             setDetailModalOpen(false);
             setSelectedEvent(null);
+            message.success('Shift deleted.');
         } catch (err) {
             console.error('Failed to delete shift:', err);
+            message.error(getApiErrorMessage(
+                err,
+                'Failed to delete the shift.',
+                'You do not have permission to delete shifts. Only admins and managers can add, edit or delete shifts.',
+            ));
         }
     };
 
@@ -285,7 +295,6 @@ const CalendarView: React.FC = () => {
         dateParam?: Date
     ): Promise<void> => {
         setLoadingEvents(true);
-        console.log(`Handle my shifts click ${forceRefresh}`)
         try {
             const {start_date, end_date, startObj, endObj} = getMonthRange(dateParam || date);
 
@@ -448,15 +457,17 @@ const CalendarView: React.FC = () => {
                             On-Call Shift Calendar
                         </Title>
                         <Space>
-                            <Button
-                                type="primary"
-                                danger
-                                icon={<PlusOutlined/>}
-                                onClick={() => setShiftModalOpen(true)}
-                            >
-                                Add Shift
-                            </Button>
-                            {shiftModalOpen && (
+                            {canWriteShifts && (
+                                <Button
+                                    type="primary"
+                                    danger
+                                    icon={<PlusOutlined/>}
+                                    onClick={() => setShiftModalOpen(true)}
+                                >
+                                    Add Shift
+                                </Button>
+                            )}
+                            {canWriteShifts && shiftModalOpen && (
                                 <CreateShiftModal
                                     visible={shiftModalOpen}
                                     onClose={() => setShiftModalOpen(false)}
@@ -490,7 +501,7 @@ const CalendarView: React.FC = () => {
                                 if (selectedKey.startsWith("unit-")) {
                                     const unitId = parseInt(selectedKey.replace("unit-", ""), 10);
                                     handleUnitClick(unitId, false, newDate);
-                                } else if (selectedKey == "my-shifts") {
+                                } else if (selectedKey === "my-shifts") {
                                     handleMyShiftsClick(false, newDate)
                                 }
                             }}
@@ -527,6 +538,7 @@ const CalendarView: React.FC = () => {
                         }}
                         onUpdated={handleShiftUpdate}
                         onDelete={handleDeleteShift}
+                        canEdit={canWriteShifts}
                     />
                 </Content>
             </Layout>

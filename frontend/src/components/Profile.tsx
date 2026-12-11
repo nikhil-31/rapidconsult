@@ -1,8 +1,8 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {Address} from "../models/Address";
 import ProfileDetails from './ProfileDetails';
 import {ProfileData} from "../models/ProfileData";
-import {Card, Col, Row, Skeleton} from 'antd';
+import {Button, Card, Col, Result, Row, Skeleton} from 'antd';
 import {getProfile} from "../api/services";
 
 interface AllowedLocation {
@@ -13,19 +13,39 @@ interface AllowedLocation {
 
 const Profile = () => {
     const [profile, setProfile] = useState<ProfileData | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
 
-    const fetchProfile = async () => {
+    const fetchProfile = useCallback(async () => {
+        setLoadFailed(false);
         try {
             const profileData = await getProfile();
             setProfile(profileData);
         } catch (err) {
             console.error('Failed to load profile', err);
+            setLoadFailed(true);
         }
-    };
+    }, []);
 
     useEffect(() => {
         fetchProfile();
-    }, []);
+    }, [fetchProfile]);
+
+    if (!profile && loadFailed) {
+        return (
+            <div style={{maxWidth: 960, margin: '0 auto', padding: 24}}>
+                <Result
+                    status="error"
+                    title="Could not load your profile"
+                    subTitle="Check your connection and try again."
+                    extra={
+                        <Button type="primary" danger onClick={fetchProfile}>
+                            Retry
+                        </Button>
+                    }
+                />
+            </div>
+        );
+    }
 
     if (!profile) {
         return (

@@ -1,5 +1,5 @@
-import React, {useEffect, useState} from "react";
-import {Layout, Button, Table, Tag, Spin, Space, Tooltip} from "antd";
+import React, {useCallback, useEffect, useRef, useState} from "react";
+import {Alert, Layout, Button, Table, Tag, Spin, Space, Tooltip} from "antd";
 import Sider from "antd/es/layout/Sider";
 import Title from "antd/es/typography/Title";
 import ConsultationModal from "./ConsultationModal";
@@ -11,21 +11,31 @@ import {
     EditOutlined,
     StopOutlined,
 } from "@ant-design/icons";
-import {getConsultationsByStatus} from "../api/services";
+import {ConsultationStatus, getConsultationsByStatus} from "../api/services";
 import {Consultation} from "../models/Consultation";
 import ConsultationDetailModal from "./ConsultationDetailModal";
 import {useOrgLocation} from "../contexts/LocationContext";
 
 const {Content} = Layout;
 
+type MenuKey = "myconsults" | "closed";
+
+const STATUSES_BY_MENU: Record<MenuKey, ConsultationStatus[]> = {
+    myconsults: ["pending", "in_progress"],
+    closed: ["completed", "closed"],
+};
+
 const Consults: React.FC = () => {
     const [modalVisible, setModalVisible] = useState(false);
     const [closeModalVisible, setCloseModalVisible] = useState(false);
     const [detailsVisible, setDetailsVisible] = useState(false);
 
-    const [selectedMenuKey, setSelectedMenuKey] = useState<"myconsults" | "closed">("myconsults");
+    const [selectedMenuKey, setSelectedMenuKey] = useState<MenuKey>("myconsults");
     const [consultations, setConsultations] = useState<Consultation[]>([]);
     const [loading, setLoading] = useState(false);
+    const [loadError, setLoadError] = useState(false);
+    // Only the latest request may update the table (tab or location changed meanwhile)
+    const latestRequest = useRef(0);
     const [selectedConsultation, setSelectedConsultation] = useState<Consultation | null>(null);
     const {selectedLocation} = useOrgLocation();
 
@@ -34,41 +44,44 @@ const Consults: React.FC = () => {
         setDetailsVisible(true);
     };
 
+    const loadConsultations = useCallback(async (menuKey: MenuKey) => {
+        const requestId = ++latestRequest.current;
+        const locationId = selectedLocation?.location?.id
+            ? String(selectedLocation.location.id)
+            : "";
+        const organizationId = selectedLocation?.organization?.id
+            ? String(selectedLocation.organization.id)
+            : "";
+
+        setLoading(true);
+        setLoadError(false);
+        try {
+            // Both statuses of the tab are loaded in parallel, every page of each
+            // (the table paginates on the client).
+            const lists = await Promise.all(
+                STATUSES_BY_MENU[menuKey].map((status) =>
+                    getConsultationsByStatus(status, organizationId, locationId)
+                )
+            );
+            if (requestId !== latestRequest.current) return;
+            setConsultations(lists.reduce<Consultation[]>((all, list) => all.concat(list), []));
+        } catch (error) {
+            if (requestId !== latestRequest.current) return;
+            console.error("Failed to load consultations:", error);
+            setConsultations([]);
+            setLoadError(true);
+        } finally {
+            if (requestId === latestRequest.current) {
+                setLoading(false);
+            }
+        }
+    }, [selectedLocation]);
+
     useEffect(() => {
         if (selectedLocation !== null) {
             loadConsultations(selectedMenuKey);
         }
-    }, [selectedMenuKey, selectedLocation]);
-
-    const loadConsultations = async (menuKey: "myconsults" | "closed") => {
-        try {
-            setLoading(true);
-            let data: Consultation[] = [];
-            const locationId = selectedLocation?.location?.id
-                ? String(selectedLocation.location.id)
-                : "";
-
-            const organizationId = selectedLocation?.organization?.id
-                ? String(selectedLocation.organization.id)
-                : "";
-
-            if (menuKey === "myconsults") {
-                const pending = await getConsultationsByStatus("pending", organizationId, locationId);
-                const inProgress = await getConsultationsByStatus("in_progress", organizationId, locationId);
-                data = [...pending, ...inProgress];
-            } else {
-                const completed = await getConsultationsByStatus("completed", organizationId, locationId);
-                const closed = await getConsultationsByStatus("closed", organizationId, locationId);
-                data = [...completed, ...closed];
-            }
-
-            setConsultations(data);
-        } catch (error) {
-            console.error(error);
-        } finally {
-            setLoading(false);
-        }
-    };
+    }, [selectedMenuKey, selectedLocation, loadConsultations]);
 
     const handleEdit = (consultation: Consultation) => {
         setSelectedConsultation(consultation);
@@ -227,7 +240,7 @@ const Consults: React.FC = () => {
                 {menuItems.map((item) => (
                     <div
                         key={item.key}
-                        onClick={() => setSelectedMenuKey(item.key as any)}
+                        onClick={() => setSelectedMenuKey(item.key as MenuKey)}
                         style={{
                             padding: "10px 16px",
                             cursor: "pointer",
@@ -271,12 +284,30 @@ const Consults: React.FC = () => {
                                     backgroundColor: "#ff4d4f",
                                     borderColor: "#ff4d4f",
                                 }}
-                                onClick={() => setModalVisible(true)}
+                                onClick={() => {
+                                    // Never reuse the record of a previously opened modal
+                                    setSelectedConsultation(null);
+                                    setModalVisible(true);
+                                }}
                             >
                                 New Consultation
                             </Button>
                         )}
                     </div>
+
+                    {loadError && !loading && (
+                        <Alert
+                            type="error"
+                            showIcon
+                            style={{marginBottom: 16}}
+                            message="Could not load consultations."
+                            action={
+                                <Button size="small" onClick={() => loadConsultations(selectedMenuKey)}>
+                                    Retry
+                                </Button>
+                            }
+                        />
+                    )}
 
                     {loading ? (
                         <Spin tip="Loading consultations..."/>
@@ -314,14 +345,20 @@ const Consults: React.FC = () => {
             <CloseConsultModal
                 visible={closeModalVisible}
                 consultationId={selectedConsultation?.id ?? null}
-                onClose={() => setCloseModalVisible(false)}
+                onClose={() => {
+                    setCloseModalVisible(false);
+                    setSelectedConsultation(null);
+                }}
                 onSuccess={handleConsultUpdated}
             />
 
             <ConsultationDetailModal
                 visible={detailsVisible}
                 consultation={selectedConsultation}
-                onClose={() => setDetailsVisible(false)}
+                onClose={() => {
+                    setDetailsVisible(false);
+                    setSelectedConsultation(null);
+                }}
             />
         </Layout>
     );

@@ -3,6 +3,7 @@ import {EditOutlined, DeleteOutlined, PlusOutlined} from '@ant-design/icons';
 import {Location} from '../models/Location';
 import {useEffect, useState} from "react";
 import {getLocations} from "../api/services";
+import {parseApiError} from "../utils/apiErrors";
 
 const {Title} = Typography;
 
@@ -10,7 +11,7 @@ interface LocationTableProps {
     selectedOrgId: string;
     onCreateLocation: () => void;
     onEditLocation: (location: Location) => void;
-    onDeleteLocation: (location: Location) => void;
+    onDeleteLocation: (location: Location) => void | Promise<void>;
     refreshKey: number;
 }
 
@@ -31,7 +32,7 @@ export default function LocationTable({
         total: 0,
     });
 
-    const fetchLocations = async (page = 1, pageSize = 10) => {
+    const fetchLocations = async (page = 1, pageSize = 20): Promise<void> => {
         if (!selectedOrgId) return;
 
         setLoading(true);
@@ -46,7 +47,12 @@ export default function LocationTable({
                 total: res.count,
             }));
         } catch (error) {
+            // The page no longer exists (its last row was deleted): step back.
+            if (page > 1 && parseApiError(error).status === 404) {
+                return fetchLocations(page - 1, pageSize);
+            }
             console.error("Error fetching locations", error);
+            message.error("Failed to load locations");
         } finally {
             setLoading(false);
         }
@@ -56,6 +62,8 @@ export default function LocationTable({
         if (selectedOrgId) {
             fetchLocations(pagination.current, pagination.pageSize);
         }
+        // Refetch only when the organization or the refresh counter changes
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedOrgId, refreshKey]);
 
     const handleTableChange = (newPagination: any) => {
@@ -122,15 +130,18 @@ export default function LocationTable({
                     </Tooltip>
                     <Tooltip title="Delete">
                         <Popconfirm
-                            title={`Are you sure you want to delete "${loc.name}"?`}
+                            title={`Delete location "${loc.name}"?`}
+                            description="Its departments are kept but will no longer belong to a location."
                             onConfirm={() => onDeleteLocation(loc)}
-                            okText="Yes"
-                            cancelText="No"
+                            okText="Delete"
+                            okButtonProps={{danger: true}}
+                            cancelText="Cancel"
                         >
                             <Button
                                 type="text"
                                 icon={<DeleteOutlined/>}
                                 danger
+                                aria-label={`Delete location ${loc.name}`}
                             />
                         </Popconfirm>
                     </Tooltip>

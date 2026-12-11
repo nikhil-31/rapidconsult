@@ -1,7 +1,6 @@
 // src/api/services.ts
 import api from "./axios";
 import endpoints from "./endpoints";
-import {AxiosResponse} from "axios";
 import {PaginatedResponse} from "../models/PaginatedResponse";
 import {Conversation} from "../models/ActiveConversation";
 import {Department} from "../models/Department";
@@ -15,27 +14,19 @@ import {Shift} from "../models/Shift";
 import {UnitMembership} from "../models/UnitMembership";
 import {Role} from "../models/Role";
 import {Consultation} from "../models/Consultation";
+import {collectAllPages} from "../utils/pagination";
 
-// Get all pages
+// Get all pages of a page-numbered list endpoint
 const fetchAllPages = async <T, >(
     endpoint: string,
     params: Record<string, any> = {}
-): Promise<T[]> => {
-    let results: T[] = [];
-    let nextUrl: string | null = endpoint;
-    let currentParams = {...params};
-
-    while (nextUrl) {
-        const res: AxiosResponse<PaginatedResponse<T>> = await api.get(nextUrl, {
-            params: currentParams,
+): Promise<T[]> =>
+    collectAllPages<T>(async (page) => {
+        const res = await api.get<PaginatedResponse<T> | T[]>(endpoint, {
+            params: page > 1 ? {...params, page} : params,
         });
-
-        results = [...results, ...res.data.results];
-        nextUrl = res.data.next ? res.data.next.replace(api.defaults.baseURL!, "") : null;
-        currentParams = {};
-    }
-    return results;
-};
+        return res.data;
+    });
 
 // Get active conversations
 export const getActiveConversations = async (
@@ -288,8 +279,6 @@ export const deleteContact = async (contactId: number) => {
     return res.data;
 };
 
-// update shift
-
 // Create location
 export const createLocation = async (formData: FormData): Promise<Location> => {
     const res = await api.post<Location>(endpoints.locations, formData, {
@@ -307,6 +296,27 @@ export const updateLocation = async (
         headers: {"Content-Type": "multipart/form-data"},
     });
     return res.data;
+};
+
+// Delete location
+export const deleteLocation = async (id: string | number): Promise<void> => {
+    await api.delete(`${endpoints.locations}${id}/`);
+};
+
+// Delete department
+export const deleteDepartment = async (departmentId: number): Promise<void> => {
+    await api.delete(`${endpoints.departments}${departmentId}/`);
+};
+
+// Delete unit
+export const deleteUnit = async (unitId: number): Promise<void> => {
+    await api.delete(`${endpoints.units}${unitId}/`);
+};
+
+// Remove a user from an organization by deleting their org profile. There is
+// no endpoint that deletes the user account itself.
+export const removeUserFromOrganization = async (orgProfileId: number): Promise<void> => {
+    await api.delete(`${endpoints.allowedLocations}${orgProfileId}/`);
 };
 
 // Create or get a direct conversation
@@ -573,20 +583,50 @@ export const createConsultation = async (
     return res.data;
 };
 
-// Get Consultation
+export type ConsultationStatus = "pending" | "in_progress" | "completed" | "closed";
+
+// Get every consultation with this status (all pages)
 export const getConsultationsByStatus = async (
-    status: "pending" | "in_progress" | "completed" | "closed",
+    status: ConsultationStatus,
     organization_id: string,
     location_id: string
 ): Promise<Consultation[]> => {
-    const response = await api.get(endpoints.consultations, {
-        params: {
-            status: status,
-            organization_id: organization_id,
-            location_id: location_id
-        },
+    return await fetchAllPages<Consultation>(endpoints.consultations, {
+        status: status,
+        organization_id: organization_id,
+        location_id: location_id,
     });
-    return response.data.results;
+};
+
+export interface ConsultationStatusPayload {
+    status: ConsultationStatus;
+    consultant_remarks: string;
+    consultant_review: string;
+    organization_id: number;
+    location_id: number;
+    closed_at?: string;
+}
+
+// closed_at is only set when the consultation ends ("closed" or "completed")
+export const buildConsultationStatusPayload = (
+    status: ConsultationStatus,
+    remarks: string,
+    review: string,
+    organization_id: number,
+    location_id: number,
+    now: Date = new Date()
+): ConsultationStatusPayload => {
+    const payload: ConsultationStatusPayload = {
+        status,
+        consultant_remarks: remarks,
+        consultant_review: review,
+        organization_id,
+        location_id,
+    };
+    if (status === "closed" || status === "completed") {
+        payload.closed_at = now.toISOString();
+    }
+    return payload;
 };
 
 /**
@@ -600,26 +640,14 @@ export const getConsultationsByStatus = async (
  */
 export const updateConsultationStatus = async (
     id: number,
-    status: "pending" | "in_progress" | "completed" | "closed",
+    status: ConsultationStatus,
     remarks: string,
     review: string,
     organization_id: number,
     location_id: number
 ) => {
-    const payload: any = {
-        status,
-        consultant_remarks: remarks,
-        consultant_review: review,
-        organization_id,
-        location_id,
-    };
-
-    // Add closed_at timestamp only when status is "closed"
-    if (status === "closed" || "completed") {
-        payload.closed_at = new Date().toISOString();
-    }
-
-    const res = await api.patch(`/consultations/${id}/`, payload);
+    const payload = buildConsultationStatusPayload(status, remarks, review, organization_id, location_id);
+    const res = await api.patch(`${endpoints.consultations}${id}/`, payload);
     return res.data;
 };
 

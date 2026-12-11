@@ -1,8 +1,9 @@
 import React, {useState, useEffect} from 'react';
 import dayjs, {Dayjs} from 'dayjs';
-import {Modal, Descriptions, Typography, Space, Avatar, Button, Popconfirm, DatePicker} from 'antd';
+import {Modal, Descriptions, Typography, Space, Avatar, Button, Popconfirm, DatePicker, message} from 'antd';
 import {EventData} from "../models/EventData";
 import {updateShift} from "../api/services";
+import {getApiErrorMessage} from "../utils/apiErrors";
 
 const {Title} = Typography;
 
@@ -12,9 +13,18 @@ type ShiftDetailModalProps = {
     onDelete: (id: number) => void;
     event: EventData | null;
     onUpdated: () => void;
+    /** Show the Edit/Delete controls. Only admins and managers may write shifts. */
+    canEdit?: boolean;
 };
 
-const ShiftDetailModal: React.FC<ShiftDetailModalProps> = ({visible, onClose, onDelete, event, onUpdated}) => {
+const ShiftDetailModal: React.FC<ShiftDetailModalProps> = ({
+                                                               visible,
+                                                               onClose,
+                                                               onDelete,
+                                                               event,
+                                                               onUpdated,
+                                                               canEdit = true,
+                                                           }) => {
 
     const [isEditing, setIsEditing] = useState(false);
     const [startTime, setStartTime] = useState<Dayjs | null>(null);
@@ -38,12 +48,17 @@ const ShiftDetailModal: React.FC<ShiftDetailModalProps> = ({visible, onClose, on
 
         try {
             setLoading(true);
-            const res = await updateShift(event.id, startTime.toISOString(), endTime.toISOString());
+            await updateShift(event.id, startTime.toISOString(), endTime.toISOString());
             setIsEditing(false);
             onClose();
             if (onUpdated) onUpdated();
         } catch (error) {
             console.error(error);
+            message.error(getApiErrorMessage(
+                error,
+                'Failed to update the shift.',
+                'You do not have permission to edit shifts. Only admins and managers can add, edit or delete shifts.',
+            ));
         } finally {
             setLoading(false);
         }
@@ -54,7 +69,7 @@ const ShiftDetailModal: React.FC<ShiftDetailModalProps> = ({visible, onClose, on
             open={visible}
             title={null}
             onCancel={onClose}
-            footer={[
+            footer={!canEdit ? null : [
                 isEditing ? (
                     <>
                         <Button key="cancel" onClick={() => setIsEditing(false)}>Cancel</Button>

@@ -60,17 +60,6 @@ const ProfileDetails: React.FC<ProfileDetailsProps> = ({
         org.allowed_locations?.some(loc => loc.id === selectedLocation?.location?.id)
     );
 
-    function getUserJobTitle(profile: ProfileData): string | null {
-        const orgWithLocation = profile.organizations?.find(org =>
-            org.allowed_locations?.some(loc => loc.id === selectedLocation?.location?.id)
-        );
-
-        if (orgWithLocation?.job_title && orgWithLocation?.role) {
-            return (`${orgWithLocation.job_title} - ${orgWithLocation.role.name}`);
-        }
-        return null;
-    }
-
     async function handleStartChat() {
         try {
             const response = await startDirectConversation(
@@ -82,8 +71,6 @@ const ProfileDetails: React.FC<ProfileDetailsProps> = ({
 
             const conversationId = response.conversation_id;
             navigate(`/?conversation=${conversationId}`);
-
-            console.log("Conversation created:", response);
         } catch (error: any) {
             if (error.response) {
                 console.error("Error response:", error.response.data);

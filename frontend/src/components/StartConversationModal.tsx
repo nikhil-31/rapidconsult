@@ -5,7 +5,6 @@ import {UserOutlined, SearchOutlined, TeamOutlined, ArrowLeftOutlined} from "@an
 import {searchUsers, getUsersLocation, createGroupConversation} from "../api/services";
 import {useOrgLocation} from "../contexts/LocationContext";
 import {UserModel} from "../models/UserModel";
-import {Conversation} from "../models/ActiveConversation";
 
 interface StartConversationModalProps {
     open: boolean;
@@ -26,8 +25,6 @@ const StartConversationModal: React.FC<StartConversationModalProps> = ({
     const [loading, setLoading] = useState(false);
     const [users, setUsers] = useState<UserModel[]>([]);
     const [error, setError] = useState<string | null>(null);
-    const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(true);
 
     // group chat mode
     const [groupMode, setGroupMode] = useState(false);
@@ -54,7 +51,6 @@ const StartConversationModal: React.FC<StartConversationModalProps> = ({
                 let results: UserModel[] = [];
                 if (q.trim()) {
                     results = await searchUsers(q, selectedOrganizationId, selectedLocationId);
-                    setHasMore(false);
                 } else {
                     const res = await getUsersLocation(
                         selectedOrganizationId.toString(),
@@ -62,7 +58,6 @@ const StartConversationModal: React.FC<StartConversationModalProps> = ({
                         1
                     );
                     results = res.results;
-                    setHasMore(!!res.next);
                 }
                 setUsers(results);
             } catch (err) {
@@ -99,11 +94,10 @@ const StartConversationModal: React.FC<StartConversationModalProps> = ({
             const values = await form.validateFields();
 
             if (selectedUsers.length === 0) {
-                console.log(`selected users ${selectedUsers}`)
                 return;
             }
 
-            const res: Conversation = await createGroupConversation(
+            await createGroupConversation(
                 values.name,
                 values.description || "",
                 selectedOrganizationId.toString(),

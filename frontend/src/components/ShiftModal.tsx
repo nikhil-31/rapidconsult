@@ -9,7 +9,7 @@ import {
     getUnitsByDepartment,
     getUnitById
 } from "../api/services";
-import {Shift} from "../models/Shift";
+import {getApiErrorMessage} from "../utils/apiErrors";
 
 const {Option} = Select;
 const {RangePicker} = DatePicker;
@@ -93,7 +93,7 @@ const CreateShiftModal: React.FC<Props> = ({visible, onClose, onShiftCreated}) =
             const values = await form.validateFields();
             const [start, end] = values.time_range;
 
-            const res = await createShift({
+            await createShift({
                 user: values.user,
                 unit: values.unit,
                 start_time: start.toISOString(),
@@ -106,8 +106,16 @@ const CreateShiftModal: React.FC<Props> = ({visible, onClose, onShiftCreated}) =
             form.resetFields();
             onShiftCreated();
         } catch (error) {
+            // A failed form validation already shows its errors next to the fields.
+            if ((error as any)?.errorFields) {
+                return;
+            }
             console.error(error);
-            message.error('Failed to create shift');
+            message.error(getApiErrorMessage(
+                error,
+                'Failed to create shift',
+                'You do not have permission to create shifts. Only admins and managers can add, edit or delete shifts.',
+            ));
         }
     };
 

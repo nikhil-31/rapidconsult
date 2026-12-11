@@ -1,4 +1,4 @@
-import {useContext, useEffect, useState} from 'react';
+import {useContext, useEffect, useMemo, useState} from 'react';
 import {AuthContext} from '../contexts/AuthContext';
 import UserModal from './UserModal';
 import UserTableSection from './UserTable';
@@ -13,7 +13,11 @@ import UnitTable from './UnitTable';
 import UnitModal from './UnitModal';
 import {Unit} from '../models/Unit';
 
-import {Select, Typography, Divider, Layout, message, Row, Col} from 'antd';
+import {deleteLocation, removeUserFromOrganization} from '../api/services';
+import {getApiErrorMessage} from '../utils/apiErrors';
+import {getAdminOrgProfiles} from '../utils/permissions';
+
+import {Select, Typography, Divider, Layout, Modal, message, Row, Col} from 'antd';
 
 const {Option} = Select;
 const {Title, Text} = Typography;
@@ -21,7 +25,14 @@ const {Content} = Layout;
 
 export default function Admin() {
     const {user} = useContext(AuthContext);
-    const orgs = user?.organizations || [];
+    // Only organizations the user administers can be managed here; the API
+    // rejects writes to the others. (`is_superuser` is not in the login
+    // response today; if it is ever sent, superusers see every organization.)
+    const orgs = useMemo(() => {
+        const all = user?.organizations || [];
+        return (user as { is_superuser?: boolean } | null)?.is_superuser ? all : getAdminOrgProfiles(user);
+    }, [user]);
+    const [modal, modalHolder] = Modal.useModal();
 
     const [selectedOrgId, setSelectedOrgId] = useState<string>('');
 
@@ -47,8 +58,63 @@ export default function Admin() {
         }
     }, [orgs]);
 
+    const selectedOrgName = orgs.find(
+        (org) => String(org.organization.id) === selectedOrgId
+    )?.organization.name;
+
+    // The API has no "delete user" endpoint. What an org admin can do is remove
+    // the user's profile in this organization (DELETE allowed-location/<id>/).
+    const handleRemoveUser = (target: UserModel) => {
+        const orgProfile = target.organizations?.find(
+            (o) => String(o.organization?.id) === selectedOrgId
+        );
+        if (!orgProfile) {
+            message.error('This user has no profile in the selected organization.');
+            return;
+        }
+        const displayName = target.name || target.username;
+        modal.confirm({
+            title: `Remove ${displayName} from ${selectedOrgName || 'this organization'}?`,
+            content: 'This deletes their profile in this organization, including their role, allowed ' +
+                'locations, unit memberships and shifts here. Their user account is not deleted.',
+            okText: 'Remove',
+            okButtonProps: {danger: true},
+            cancelText: 'Cancel',
+            onOk: async () => {
+                try {
+                    await removeUserFromOrganization(orgProfile.id);
+                    message.success(`${displayName} was removed from the organization.`);
+                    setRefreshUserKey(prev => prev + 1);
+                } catch (error) {
+                    console.error('Failed to remove user from organization:', error);
+                    message.error(getApiErrorMessage(
+                        error,
+                        'Failed to remove the user.',
+                        'Only organization admins can remove users.',
+                    ));
+                }
+            },
+        });
+    };
+
+    const handleDeleteLocation = async (location: Location) => {
+        try {
+            await deleteLocation(location.id);
+            message.success(`Location "${location.name}" was deleted.`);
+            setRefreshLocationKey(prev => prev + 1);
+        } catch (error) {
+            console.error('Failed to delete location:', error);
+            message.error(getApiErrorMessage(
+                error,
+                'Failed to delete the location.',
+                'Only organization admins can delete locations.',
+            ));
+        }
+    };
+
     return (
         <Content style={{padding: '2rem', maxWidth: '1000px', margin: '0 auto'}}>
+            {modalHolder}
             <Title level={2} style={{marginBottom: 32}}>Admin Page</Title>
 
             <Row align="middle" gutter={16} style={{marginBottom: 24}}>
@@ -85,9 +151,7 @@ export default function Admin() {
                     setEditingUser(user);
                     setShowUserModal(true);
                 }}
-                onDeleteUser={() => {
-                    message.warning('Deleting users is not supported.');
-                }}
+                onDeleteUser={handleRemoveUser}
                 refresh={refreshUserKey}
             />
             {showUserModal && (
@@ -115,9 +179,7 @@ export default function Admin() {
                     setEditingLocation(location);
                     setShowLocationModal(true);
                 }}
-                onDeleteLocation={() => {
-                    message.warning('Deleting locations is not supported.');
-                }}
+                onDeleteLocation={handleDeleteLocation}
                 refreshKey={refreshLocationKey}
             />
             {showLocationModal && (

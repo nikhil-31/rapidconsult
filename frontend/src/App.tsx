@@ -15,6 +15,14 @@ import {LocationProvider} from "./contexts/LocationContext";
 import Vox from "./components/Vox";
 import NotFound from "./components/NotFound";
 import Consults from "./components/Consults";
+import {useIsOrgAdmin} from "./hooks/useIsOrgAdmin";
+
+// The Admin page is for organization admins only (the API enforces the same
+// rule). Everyone else gets the 404 page, as for any route they cannot use.
+function AdminRoute() {
+    const isAdmin = useIsOrgAdmin();
+    return isAdmin ? <Admin/> : <NotFound/>;
+}
 
 export default function App() {
     return (
@@ -60,7 +68,7 @@ export default function App() {
                             }/>
                             <Route path="/admin" element={
                                 <ProtectedRoute>
-                                    <Admin/>
+                                    <AdminRoute/>
                                 </ProtectedRoute>
                             }/>
                             <Route path="/profile" element={
@@ -76,15 +84,9 @@ export default function App() {
                                     </ProtectedRoute>
                                 }
                             />
+                            {/* Inside the layout and public: signed-out visitors see it too */}
+                            <Route path="*" element={<NotFound/>}/>
                         </Route>
-                        <Route
-                            path="*"
-                            element={
-                                <ProtectedRoute>
-                                    <NotFound/>
-                                </ProtectedRoute>
-                            }
-                        />
                     </Routes>
                 </LocationProvider>
             </AuthContextProvider>

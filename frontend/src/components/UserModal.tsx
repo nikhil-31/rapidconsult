@@ -1,12 +1,20 @@
 import React, {useEffect, useState} from 'react';
-import {Modal, Form, Input, Select, Upload, Button, Typography} from 'antd';
+import {Modal, Form, Input, Select, Upload, Button, Typography, message} from 'antd';
 import {UploadOutlined} from '@ant-design/icons';
 import {Role} from '../models/Role';
 import {UserModel} from '../models/UserModel';
 import {OrgProfile} from '../models/OrgProfile';
 import {createUser, fetchRoles, getLocations, updateAllowedLocations, updateUser} from "../api/services";
+import {parseApiError, toFormFieldErrors} from "../utils/apiErrors";
 
 const {Title} = Typography;
+
+// Inputs of this form, and the API field names that map onto them.
+const FORM_FIELDS = ['username', 'password', 'name', 'email', 'allowed_locations', 'role', 'job_title'];
+const API_FIELD_TO_FORM_FIELD: Record<string, string> = {
+    'org_profile.role': 'role',
+    'org_profile.job_title': 'job_title',
+};
 
 interface CreateUserModalProps {
     selectedOrgId: string;
@@ -29,6 +37,8 @@ export default function UserModal({
     const [form] = Form.useForm();
     const [fileList, setFileList] = useState<any[]>([]);
     const isEditMode = Boolean(editingUser);
+    const [saving, setSaving] = useState(false);
+    const [createdUser, setCreatedUser] = useState<UserModel | null>(null);
 
     const loadRoles = async () => {
         try {
@@ -52,6 +62,7 @@ export default function UserModal({
     useEffect(() => {
         loadRoles();
         loadLocations();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedOrgId]);
 
     useEffect(() => {
@@ -81,54 +92,93 @@ export default function UserModal({
                 ]);
             }
         }
+        // Prefill only when a different user is opened for editing
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [editingUser]);
 
+    // Shows API validation errors next to the matching inputs and everything
+    // else (permission errors, errors for fields without an input) as a toast.
+    const showSaveError = (error: unknown, fallback: string) => {
+        const parsed = parseApiError(error);
+        if (parsed.status === 403) {
+            message.error(parsed.general[0] || 'Only organization admins can create or edit users.');
+            return;
+        }
+        const {fields, unmatched} = toFormFieldErrors(parsed.fieldErrors, FORM_FIELDS, API_FIELD_TO_FORM_FIELD);
+        if (fields.length > 0) {
+            form.setFields(fields);
+            form.scrollToField(fields[0].name);
+        }
+        const other = [...parsed.general, ...unmatched];
+        if (other.length > 0) {
+            message.error(other.join(' '));
+        } else if (fields.length === 0) {
+            message.error(fallback);
+        }
+    };
+
     const handleSubmit = async (values: any) => {
+        // A user created by an earlier attempt whose location update failed:
+        // retrying must update that user, not create a second one.
+        const existingUser = editingUser ?? createdUser;
+
         const formData = new FormData();
         formData.append('username', values.username);
-        if (!isEditMode || values.password) {
+        if (values.password && existingUser === editingUser) {
             formData.append('password', values.password);
         }
-        formData.append('name', values.name);
+        formData.append('name', values.name ?? '');
         formData.append('email', values.email);
         formData.append('org_profile.organization', selectedOrgId);
         formData.append('org_profile.role', values.role);
-        formData.append('org_profile.job_title', values.job_title);
+        formData.append('org_profile.job_title', values.job_title ?? '');
 
         const file = fileList[0]?.originFileObj;
         if (file) {
             formData.append('profile_picture', file);
         }
 
+        setSaving(true);
         try {
-            let orgProfileId = editingUser?.organizations.find(
-                (o) => o.organization.id.toString() === selectedOrgId.toString()
-            )?.id;
-
-            let resData;
+            let savedUser: UserModel;
             try {
-                if (isEditMode && editingUser) {
-                    resData = await updateUser(editingUser.username, formData);
+                if (existingUser) {
+                    savedUser = await updateUser(existingUser.username, formData);
                 } else {
-                    resData = await createUser(formData);
-                    orgProfileId = resData.organizations?.find(
-                        (o: OrgProfile) => o.organization.id === Number(selectedOrgId)
-                    )?.id;
-                }
-
-                if (resData && orgProfileId) {
-                    await updateAllowedLocations(orgProfileId, values.allowed_locations);
-                } else {
-                    console.warn(`Failed: Missing orgProfileId or invalid response`, resData);
+                    savedUser = await createUser(formData);
+                    setCreatedUser(savedUser);
                 }
             } catch (error) {
-                console.error('Failed to save user or update locations:', error);
+                console.error('Failed to save user:', error);
+                showSaveError(error, 'Failed to save the user. Please try again.');
+                return;
             }
 
+            const orgProfileId = (savedUser?.organizations ?? existingUser?.organizations ?? []).find(
+                (o: OrgProfile) => String(o.organization?.id) === String(selectedOrgId)
+            )?.id;
+
+            // The user is saved at this point, so the list is refreshed either way.
+            if (!orgProfileId) {
+                onSuccess();
+                message.warning('The user was saved, but their allowed locations could not be updated.');
+                return;
+            }
+
+            try {
+                await updateAllowedLocations(orgProfileId, values.allowed_locations);
+            } catch (error) {
+                console.error('Failed to update allowed locations:', error);
+                onSuccess();
+                showSaveError(error, 'The user was saved, but updating their allowed locations failed.');
+                return;
+            }
+
+            message.success(isEditMode ? 'User updated.' : 'User created.');
             onSuccess();
             onClose();
-        } catch (error) {
-            console.error('Error saving user:', error);
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -233,7 +283,7 @@ export default function UserModal({
                 </Form.Item>
 
                 <Form.Item>
-                    <Button type="primary" htmlType="submit" block style={{marginTop: '1rem'}}>
+                    <Button type="primary" htmlType="submit" block loading={saving} style={{marginTop: '1rem'}}>
                         {isEditMode ? 'Save Changes' : 'Create User'}
                     </Button>
                 </Form.Item>

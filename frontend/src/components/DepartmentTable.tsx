@@ -1,8 +1,9 @@
 import React, {useEffect, useState} from 'react';
-import {Table, Button, Avatar, Typography, Space, Spin, Tooltip, message} from 'antd';
+import {Table, Button, Avatar, Typography, Space, Spin, Tooltip, Popconfirm, message} from 'antd';
 import {EditOutlined, DeleteOutlined, PlusOutlined} from '@ant-design/icons';
 import {Department} from '../models/Department';
-import {getDepartments} from "../api/services";
+import {deleteDepartment, getDepartments} from "../api/services";
+import {getApiErrorMessage, parseApiError} from "../utils/apiErrors";
 
 const {Title} = Typography;
 
@@ -28,7 +29,7 @@ export default function DepartmentTable({
         total: 0,
     });
 
-    const fetchDepartments = async (page = 1, pageSize = 20) => {
+    const fetchDepartments = async (page = 1, pageSize = 20): Promise<void> => {
         if (!selectedOrgId) return;
 
         setLoading(true);
@@ -43,7 +44,12 @@ export default function DepartmentTable({
                 total: res.count,
             }));
         } catch (error) {
+            // The page no longer exists (its last row was deleted): step back.
+            if (page > 1 && parseApiError(error).status === 404) {
+                return fetchDepartments(page - 1, pageSize);
+            }
             console.error("Failed to fetch departments:", error);
+            message.error("Failed to load departments");
         } finally {
             setLoading(false);
         }
@@ -53,10 +59,23 @@ export default function DepartmentTable({
         if (selectedOrgId) {
             fetchDepartments(pagination.current, pagination.pageSize);
         }
+        // Refetch only when the organization or the refresh counter changes
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedOrgId, refresh]);
 
-    const handleDelete = async (deptId: number) => {
-        message.warning('Delete is not supported.');
+    const handleDelete = async (department: Department) => {
+        try {
+            await deleteDepartment(department.id);
+            message.success(`Department "${department.name}" was deleted.`);
+            await fetchDepartments(pagination.current, pagination.pageSize);
+        } catch (error) {
+            console.error("Failed to delete department:", error);
+            message.error(getApiErrorMessage(
+                error,
+                "Failed to delete the department.",
+                "Only organization admins can delete departments.",
+            ));
+        }
     };
 
     const handleTableChange = (newPagination: any) => {
@@ -103,12 +122,21 @@ export default function DepartmentTable({
                         />
                     </Tooltip>
                     <Tooltip title="Delete">
-                        <Button
-                            icon={<DeleteOutlined/>}
-                            type="text"
-                            danger
-                            onClick={() => handleDelete(record.id)}
-                        />
+                        <Popconfirm
+                            title={`Delete department "${record.name}"?`}
+                            description="Its units, their memberships and shifts are deleted with it."
+                            onConfirm={() => handleDelete(record)}
+                            okText="Delete"
+                            okButtonProps={{danger: true}}
+                            cancelText="Cancel"
+                        >
+                            <Button
+                                icon={<DeleteOutlined/>}
+                                type="text"
+                                danger
+                                aria-label={`Delete department ${record.name}`}
+                            />
+                        </Popconfirm>
                     </Tooltip>
                 </Space>
             ),

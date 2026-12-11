@@ -13,19 +13,8 @@ export const LocationProvider = ({children}: { children: ReactNode }) => {
     const [selectedLocation, setSelectedLocationState] = useState<OrgLocation | null>(null);
     const {user} = useContext(AuthContext);
 
-    // Load from localStorage on mount
-    useEffect(() => {
-        const stored = localStorage.getItem('selected_location');
-        if (stored) {
-            try {
-                setSelectedLocationState(JSON.parse(stored));
-            } catch {
-                localStorage.removeItem('selected_location');
-            }
-        }
-    }, []);
-
-    // Load from localstorage on login
+    // Load from localStorage on mount and whenever the signed-in user changes
+    // (login stores the default location before the user is set)
     useEffect(() => {
         const stored = localStorage.getItem('selected_location');
         if (stored) {

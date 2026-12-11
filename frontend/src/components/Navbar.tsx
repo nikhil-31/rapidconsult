@@ -7,6 +7,7 @@ import {OrgLocation} from "../models/OrgLocation";
 import {Layout, Menu, Select, Dropdown, Avatar, Badge, Typography, Space, ConfigProvider, message} from "antd";
 import {UserOutlined, LogoutOutlined, ProfileOutlined, SettingOutlined, BellOutlined} from "@ant-design/icons";
 import type {MenuProps} from "antd";
+import {useIsOrgAdmin} from "../hooks/useIsOrgAdmin";
 
 const {Header, Content} = Layout;
 const {Option} = Select;
@@ -18,6 +19,7 @@ export function Navbar() {
     const location = useLocation();
     const [messageApi, messageHolder] = message.useMessage();
     const [enablingPush, setEnablingPush] = useState(false);
+    const isOrgAdmin = useIsOrgAdmin();
 
     const orgs = user?.organizations || [];
 
@@ -124,11 +126,13 @@ export function Navbar() {
             icon: <ProfileOutlined/>,
             label: <Link to="/profile">Profile</Link>,
         },
-        {
-            key: "admin",
-            icon: <SettingOutlined/>,
-            label: <Link to="/admin">Admin</Link>,
-        },
+        ...(isOrgAdmin
+            ? [{
+                key: "admin",
+                icon: <SettingOutlined/>,
+                label: <Link to="/admin">Admin</Link>,
+            }]
+            : []),
         ...pushMenuItems,
         {type: "divider"},
         {

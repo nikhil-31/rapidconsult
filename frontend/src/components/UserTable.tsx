@@ -3,6 +3,7 @@ import {Table, Button, Avatar, Space, Typography, Tooltip, Row, Col} from 'antd'
 import {EditOutlined, DeleteOutlined, PlusOutlined} from '@ant-design/icons';
 import {UserModel} from '../models/UserModel';
 import {getUsers} from "../api/services";
+import {parseApiError} from "../utils/apiErrors";
 
 const {Title} = Typography;
 
@@ -26,7 +27,7 @@ export default function UserTableSection({
     const [pagination, setPagination] = useState({current: 1, pageSize: 20, total: 0,});
     const [loading, setLoading] = useState(false);
 
-    const fetchUsers = async (page = 1, pageSize = 20) => {
+    const fetchUsers = async (page = 1, pageSize = 20): Promise<void> => {
         if (!selectedOrgId) return;
 
         setLoading(true);
@@ -40,6 +41,10 @@ export default function UserTableSection({
                 total: res.count,
             }));
         } catch (error) {
+            // The page no longer exists (its last row was removed): step back.
+            if (page > 1 && parseApiError(error).status === 404) {
+                return fetchUsers(page - 1, pageSize);
+            }
             console.error("Error fetching users", error);
         } finally {
             setLoading(false);
@@ -99,11 +104,12 @@ export default function UserTableSection({
                             onClick={() => onEditUser(record)}
                         />
                     </Tooltip>
-                    <Tooltip title="Delete">
+                    <Tooltip title="Remove from organization">
                         <Button
                             type="text"
                             danger
                             icon={<DeleteOutlined/>}
+                            aria-label={`Remove ${record.username} from organization`}
                             onClick={() => onDeleteUser(record)}
                         />
                     </Tooltip>
