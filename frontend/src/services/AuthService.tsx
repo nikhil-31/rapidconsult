@@ -39,9 +39,8 @@ class AuthService {
     }
 
     logout() {
-        localStorage.removeItem("user");
-        localStorage.removeItem("org_select");
-        localStorage.removeItem("selected_location")
+        // Clears the user, selected location and stored FCM token. Callers
+        // must unregister push first (see AuthContext.logout).
         localStorage.clear();
         sessionStorage.clear();
     }

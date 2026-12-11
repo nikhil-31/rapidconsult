@@ -1,10 +1,10 @@
 import {Link, Outlet, useLocation} from "react-router-dom";
-import {useContext} from "react";
+import {useContext, useState} from "react";
 import {AuthContext} from "../contexts/AuthContext";
 import {NotificationContext} from "../contexts/NotificationContext";
 import {useOrgLocation} from "../contexts/LocationContext";
 import {OrgLocation} from "../models/OrgLocation";
-import {Layout, Menu, Select, Dropdown, Avatar, Badge, Typography, Space, ConfigProvider} from "antd";
+import {Layout, Menu, Select, Dropdown, Avatar, Badge, Typography, Space, ConfigProvider, message} from "antd";
 import {UserOutlined, LogoutOutlined, ProfileOutlined, SettingOutlined, BellOutlined} from "@ant-design/icons";
 import type {MenuProps} from "antd";
 
@@ -16,6 +16,8 @@ export function Navbar() {
     const {unreadMessageCount, pushPermission, enablePushNotifications} = useContext(NotificationContext);
     const {selectedLocation, setSelectedLocation} = useOrgLocation();
     const location = useLocation();
+    const [messageApi, messageHolder] = message.useMessage();
+    const [enablingPush, setEnablingPush] = useState(false);
 
     const orgs = user?.organizations || [];
 
@@ -32,6 +34,79 @@ export function Navbar() {
             }
         }
     };
+
+    const handleEnablePush = async () => {
+        if (enablingPush) {
+            return;
+        }
+        setEnablingPush(true);
+        try {
+            const result = await enablePushNotifications();
+            switch (result) {
+                case "enabled":
+                    messageApi.success("Notifications are enabled on this browser.");
+                    break;
+                case "denied":
+                    messageApi.warning(
+                        "Notifications are blocked. Allow them for this site in your browser settings.",
+                    );
+                    break;
+                case "dismissed":
+                    messageApi.info("Notifications were not enabled.");
+                    break;
+                case "unsupported":
+                    messageApi.warning("This browser does not support push notifications.");
+                    break;
+                case "not-configured":
+                    messageApi.warning("Push notifications are not set up for this site.");
+                    break;
+                case "signed-out":
+                    break;
+                default:
+                    messageApi.error("Could not enable notifications. Please try again.");
+            }
+        } finally {
+            setEnablingPush(false);
+        }
+    };
+
+    const pushMenuItems: NonNullable<MenuProps["items"]> =
+        pushPermission === "default"
+            ? [
+                {
+                    key: "enable-push",
+                    icon: <BellOutlined/>,
+                    label: "Enable notifications",
+                    disabled: enablingPush,
+                    onClick: () => {
+                        void handleEnablePush();
+                    },
+                },
+            ]
+            : pushPermission === "denied"
+                ? [
+                    {
+                        key: "push-blocked",
+                        icon: <BellOutlined/>,
+                        label: "Notifications blocked",
+                        onClick: () => {
+                            messageApi.info(
+                                "Notifications are blocked for this site. Allow them in your browser's site settings, then reload.",
+                                6,
+                            );
+                        },
+                    },
+                ]
+                : pushPermission === "unsupported"
+                    ? [
+                        {
+                            key: "push-unsupported",
+                            icon: <BellOutlined/>,
+                            label: "Notifications not supported",
+                            disabled: true,
+                        },
+                    ]
+                    : [];
 
     const profileMenuItems: MenuProps["items"] = [
         {
@@ -54,29 +129,16 @@ export function Navbar() {
             icon: <SettingOutlined/>,
             label: <Link to="/admin">Admin</Link>,
         },
-        ...(pushPermission === "default"
-            ? [
-                {
-                    key: "enable-push",
-                    icon: <BellOutlined/>,
-                    label: (
-                        <span
-                            onClick={() => {
-                                void enablePushNotifications();
-                            }}
-                        >
-                            Enable notifications
-                        </span>
-                    ),
-                },
-            ]
-            : []),
+        ...pushMenuItems,
         {type: "divider"},
         {
             key: "logout",
             icon: <LogoutOutlined/>,
             danger: true,
-            label: <span onClick={logout}>Logout</span>,
+            label: "Logout",
+            onClick: () => {
+                void logout();
+            },
         },
     ];
 
@@ -93,6 +155,7 @@ export function Navbar() {
                 },
             }}
         >
+            {messageHolder}
             <Layout style={{minHeight: "100vh"}}>
                 <Header
                     style={{

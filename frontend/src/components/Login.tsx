@@ -4,6 +4,7 @@ import {useContext, useEffect, useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {AuthContext} from '../contexts/AuthContext';
 import {NotificationContext} from '../contexts/NotificationContext';
+import {requestPushPermission} from '../services/pushNotifications';
 
 const {Title} = Typography;
 
@@ -21,6 +22,10 @@ export function Login() {
         onSubmit: async (values, {setSubmitting}) => {
             setError(null);
             setSubmitting(true);
+            // Ask now, while we are still inside the submit gesture: browsers
+            // drop permission requests made after an await. Resolves at once
+            // (no prompt) if already decided or push is not configured.
+            const permissionRequest = requestPushPermission();
             try {
                 const {username, password} = values;
                 const res = await login(username, password);
@@ -28,7 +33,13 @@ export function Login() {
                 if (res?.error || res?.data?.detail) {
                     setError(res.data?.detail || 'Invalid username or password');
                 } else {
-                    void enablePushNotifications();
+                    // The session is stored by now, so registration can use it
+                    // as soon as the user has answered the prompt.
+                    void permissionRequest.then((permission) => {
+                        if (permission === 'granted') {
+                            return enablePushNotifications();
+                        }
+                    });
                     navigate('/');
                 }
             } catch (err) {

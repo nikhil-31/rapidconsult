@@ -9,26 +9,35 @@ import React, {
 } from "react";
 import {useNavigate} from "react-router-dom";
 import useWebSocket, {ReadyState} from "react-use-websocket";
+import {notification} from "antd";
 import {AuthContext} from "./AuthContext";
+import AuthService from "../services/AuthService";
 import {
     getPushPermission,
     listenForNotificationClicks,
+    onForegroundPush,
+    PushPermission,
+    PushRegistrationStatus,
     registerPushNotifications,
 } from "../services/pushNotifications";
 
-const DefaultProps = {
-    unreadMessageCount: 0,
-    connectionStatus: "Uninstantiated",
-    pushPermission: "unsupported" as NotificationPermission | "unsupported",
-    enablePushNotifications: async () => false,
-};
+// "signed-out": nobody is logged in; "error": registration threw (network,
+// Firebase, backend). The rest come straight from the push service.
+export type PushEnableResult = PushRegistrationStatus | "signed-out" | "error";
 
 export interface NotificationProps {
     unreadMessageCount: number;
     connectionStatus: string;
-    pushPermission: NotificationPermission | "unsupported";
-    enablePushNotifications: () => Promise<boolean>;
+    pushPermission: PushPermission;
+    enablePushNotifications: () => Promise<PushEnableResult>;
 }
+
+const DefaultProps: NotificationProps = {
+    unreadMessageCount: 0,
+    connectionStatus: "Uninstantiated",
+    pushPermission: "unsupported",
+    enablePushNotifications: async () => "unsupported",
+};
 
 export const NotificationContext =
     createContext<NotificationProps>(DefaultProps);
@@ -39,9 +48,9 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
     const {user} = useContext(AuthContext);
     const navigate = useNavigate();
     const [unreadMessageCount, setUnreadMessageCount] = useState(0);
-    const [pushPermission, setPushPermission] = useState<
-        NotificationPermission | "unsupported"
-    >(getPushPermission);
+    const [pushPermission, setPushPermission] =
+        useState<PushPermission>(getPushPermission);
+    const [notificationApi, notificationHolder] = notification.useNotification();
     const wsUrl = process.env.REACT_APP_WS_URL;
 
     const socketUrl = useMemo(
@@ -87,20 +96,23 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
         },
     });
 
-    const enablePushNotifications = useCallback(async () => {
-        if (!user) {
-            return false;
+    // Reads the session from storage instead of closing over `user`: Login
+    // calls this right after login() resolves, before this provider has
+    // re-rendered with the new user.
+    const enablePushNotifications = useCallback(async (): Promise<PushEnableResult> => {
+        if (!AuthService.getToken()) {
+            return "signed-out";
         }
         try {
-            const token = await registerPushNotifications();
-            setPushPermission(getPushPermission());
-            return Boolean(token);
+            const {status} = await registerPushNotifications();
+            return status;
         } catch (error) {
             console.error("Failed to enable push notifications", error);
+            return "error";
+        } finally {
             setPushPermission(getPushPermission());
-            return false;
         }
-    }, [user]);
+    }, []);
 
     useEffect(() => {
         if (!user) {
@@ -116,6 +128,27 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
             navigate(`/?conversation=${conversationId}`);
         });
     }, [navigate]);
+
+    // Pushes that arrive while the page is visible are not shown by the
+    // browser, so show them in-app and open the conversation on click.
+    useEffect(() => {
+        return onForegroundPush((push) => {
+            const key = `push-${push.conversationId || Date.now()}`;
+            notificationApi.open({
+                key,
+                message: push.title,
+                description: push.body,
+                placement: "topRight",
+                style: push.conversationId ? {cursor: "pointer"} : undefined,
+                onClick: () => {
+                    notificationApi.destroy(key);
+                    if (push.conversationId) {
+                        navigate(`/?conversation=${push.conversationId}`);
+                    }
+                },
+            });
+        });
+    }, [navigate, notificationApi]);
 
     useEffect(() => {
         if (readyState === ReadyState.OPEN) {
@@ -143,6 +176,7 @@ export const NotificationContextProvider: React.FC<{ children: ReactNode }> = ({
                 enablePushNotifications,
             }}
         >
+            {notificationHolder}
             {children}
         </NotificationContext.Provider>
     );

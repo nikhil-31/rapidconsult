@@ -3,8 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
-    "@headlessui/react": "^2.2.4",
-    "@radix-ui/react-dialog": "^1.1.14",
+    "@ant-design/icons": "^5.6.1",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
@@ -18,11 +17,11 @@
     "emoji-picker-react": "^4.13.2",
     "firebase": "^10.14.1",
     "formik": "^2.4.6",
-    "lucide-react": "^0.525.0",
+    "lodash": "^4.17.21",
+    "lodash.debounce": "^4.0.8",
     "react": "^19.1.0",
     "react-big-calendar": "^1.19.4",
     "react-dom": "^19.1.0",
-    "react-hotkeys-hook": "^3.4.7",
     "react-infinite-scroll-component": "^6.1.0",
     "react-router-dom": "^7.6.1",
     "react-scripts": "5.0.1",
@@ -31,17 +30,30 @@
     "web-vitals": "^2.1.4"
   },
   "scripts": {
-    "prestart": "node scripts/write-firebase-config.js",
-    "prebuild": "node scripts/write-firebase-config.js",
+    "prestart": "node scripts/write-firebase-config.js development",
+    "prebuild": "node scripts/write-firebase-config.js production",
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --ext .ts,.tsx src",
     "eject": "react-scripts eject"
   },
   "eslintConfig": {
     "extends": [
       "react-app",
       "react-app/jest"
+    ]
+  },
+  "jest": {
+    "moduleNameMapper": {
+      "^react-router-dom$": "<rootDir>/node_modules/react-router-dom/dist/index.js",
+      "^react-router/dom$": "<rootDir>/node_modules/react-router/dist/development/dom-export.js",
+      "^antd/es/(.*)$": "<rootDir>/node_modules/antd/lib/$1"
+    },
+    "transformIgnorePatterns": [
+      "[/\\\\]node_modules[/\\\\](?!(date-fns)[/\\\\]).+\\.(js|jsx|mjs|cjs|ts|tsx)$",
+      "^.+\\.module\\.(css|sass|scss)$"
     ]
   },
   "browserslist": {
@@ -58,6 +70,7 @@
   },
   "devDependencies": {
     "@tailwindcss/forms": "^0.5.10",
+    "@types/lodash": "^4.17.20",
     "@types/lodash.debounce": "^4.0.9",
     "@types/react": "^19.1.9",
     "@types/react-big-calendar": "^1.16.2",
